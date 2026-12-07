@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DICD_GENERATE_ID, DIF_REGISTERDEVICE, DIGCF_ALLCLASSES, DIGCF_PRESENT, HDEVINFO,
-    INSTALLFLAG_FORCE, SP_DEVINFO_DATA, SPDRP_HARDWAREID, SetupDiCallClassInstaller,
-    SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW, SetupDiEnumDeviceInfo,
-    SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiRemoveDevice,
-    SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
+    INSTALLFLAG_FORCE, SETUP_DI_GET_CLASS_DEVS_FLAGS, SP_DEVINFO_DATA, SPDRP_HARDWAREID,
+    SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW,
+    SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
+    SetupDiRemoveDevice, SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
 };
 use windows::core::PCWSTR;
 
@@ -171,39 +171,24 @@ pub fn root_device_exists() -> bool {
 }
 
 pub fn remove_root_device() -> usize {
-    let enumerator = wide("ROOT");
     let mut removed = 0usize;
-    // SAFETY: the buffer is sized by us and the set outlives the loop.
-    unsafe {
-        let Ok(set) = SetupDiGetClassDevsW(
-            Some(&SYSTEM_DEVICE_CLASS),
-            PCWSTR(enumerator.as_ptr()),
-            None,
-            DIGCF_ALLCLASSES,
-        ) else {
-            return 0;
-        };
-        let set = DeviceInfoSet::new(set);
-        let mut index = 0;
-        loop {
-            let mut info = SP_DEVINFO_DATA {
-                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
-                ..Default::default()
-            };
-            if SetupDiEnumDeviceInfo(set.handle(), index, &mut info).is_err() {
-                break;
+    for_each_device(
+        Some(&SYSTEM_DEVICE_CLASS),
+        "ROOT",
+        DIGCF_ALLCLASSES,
+        |set, info| {
+            if !has_hardware_id(set, info, ROOT_HARDWARE_ID) {
+                return VisitStep::Next;
             }
-            if !has_hardware_id(set.handle(), &info, ROOT_HARDWARE_ID) {
-                index += 1;
-                continue;
-            }
-            if SetupDiRemoveDevice(set.handle(), &mut info).as_bool() {
+            // SAFETY: `info` came from `set` in this enumeration.
+            if unsafe { SetupDiRemoveDevice(set, info) }.as_bool() {
                 removed += 1;
+                VisitStep::Removed
             } else {
-                index += 1;
+                VisitStep::Next
             }
-        }
-    }
+        },
+    );
     removed
 }
 
@@ -279,44 +264,27 @@ fn visit_leftover_devices(action: Leftovers) -> usize {
         Leftovers::Count => DIGCF_ALLCLASSES | DIGCF_PRESENT,
         Leftovers::Remove => DIGCF_ALLCLASSES,
     };
-    let enumerators = [wide("HID"), wide("LGHUBDEVICE")];
-    // SAFETY: every device handed to SetupDiRemoveDevice came out of the same
-    // enumeration, which outlives the loop.
-    unsafe {
-        for enumerator in &enumerators {
-            let Ok(set) = SetupDiGetClassDevsW(None, PCWSTR(enumerator.as_ptr()), None, scope)
-            else {
-                continue;
-            };
-            let set = DeviceInfoSet::new(set);
-            let mut index = 0;
-            loop {
-                let mut info = SP_DEVINFO_DATA {
-                    cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
-                    ..Default::default()
-                };
-                if SetupDiEnumDeviceInfo(set.handle(), index, &mut info).is_err() {
-                    break;
+    for enumerator in ["HID", "LGHUBDEVICE"] {
+        for_each_device(None, enumerator, scope, |set, info| {
+            if !is_virtual_hid_device(set, info) {
+                return VisitStep::Next;
+            }
+            match action {
+                Leftovers::Count => {
+                    found += 1;
+                    VisitStep::Next
                 }
-                if !is_virtual_hid_device(set.handle(), &info) {
-                    index += 1;
-                    continue;
-                }
-                match action {
-                    Leftovers::Count => {
+                Leftovers::Remove => {
+                    // SAFETY: `info` came from `set` in this enumeration.
+                    if unsafe { SetupDiRemoveDevice(set, info) }.as_bool() {
                         found += 1;
-                        index += 1;
-                    }
-                    Leftovers::Remove => {
-                        if SetupDiRemoveDevice(set.handle(), &mut info).as_bool() {
-                            found += 1;
-                        } else {
-                            index += 1;
-                        }
+                        VisitStep::Removed
+                    } else {
+                        VisitStep::Next
                     }
                 }
             }
-        }
+        });
     }
     found
 }
@@ -504,35 +472,59 @@ fn multi_sz_matches(units: &[u16], targets: &[&str]) -> bool {
 }
 
 fn count_devices(hardware_id: &str) -> usize {
-    let mut found = 0;
-    let enumerator = wide("ROOT");
-    // SAFETY: the buffer is sized by us and the set outlives the loop.
-    unsafe {
-        let Ok(set) = SetupDiGetClassDevsW(
-            Some(&SYSTEM_DEVICE_CLASS),
-            PCWSTR(enumerator.as_ptr()),
-            None,
-            DIGCF_PRESENT,
-        ) else {
-            return found;
-        };
-        let set = DeviceInfoSet::new(set);
-        let mut index = 0;
-        loop {
-            let mut info = SP_DEVINFO_DATA {
-                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
-                ..Default::default()
-            };
-            if SetupDiEnumDeviceInfo(set.handle(), index, &mut info).is_err() {
-                break;
-            }
-            index += 1;
-            if has_hardware_id(set.handle(), &info, hardware_id) {
+    let mut found = 0usize;
+    for_each_device(
+        Some(&SYSTEM_DEVICE_CLASS),
+        "ROOT",
+        DIGCF_PRESENT,
+        |set, info| {
+            if has_hardware_id(set, info, hardware_id) {
                 found += 1;
             }
+            VisitStep::Next
+        },
+    );
+    found
+}
+
+enum VisitStep {
+    Next,
+    Removed,
+}
+
+fn for_each_device(
+    class: Option<&windows::core::GUID>,
+    enumerator: &str,
+    flags: SETUP_DI_GET_CLASS_DEVS_FLAGS,
+    mut visit: impl FnMut(HDEVINFO, &mut SP_DEVINFO_DATA) -> VisitStep,
+) {
+    let enumerator = wide(enumerator);
+    // SAFETY: `enumerator` outlives the call and `DeviceInfoSet` destroys `set` on exit.
+    let Ok(set) = (unsafe {
+        SetupDiGetClassDevsW(
+            class.map(std::ptr::from_ref),
+            PCWSTR(enumerator.as_ptr()),
+            None,
+            flags,
+        )
+    }) else {
+        return;
+    };
+    let set = DeviceInfoSet::new(set);
+    let mut index = 0;
+    loop {
+        let mut info = SP_DEVINFO_DATA {
+            cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `set.handle()` is valid and `info.cbSize` is initialized above.
+        if unsafe { SetupDiEnumDeviceInfo(set.handle(), index, &mut info) }.is_err() {
+            break;
+        }
+        if matches!(visit(set.handle(), &mut info), VisitStep::Next) {
+            index += 1;
         }
     }
-    found
 }
 
 #[cfg(test)]

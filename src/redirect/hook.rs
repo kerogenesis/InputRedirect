@@ -146,62 +146,79 @@ impl Drop for HookThread {
     }
 }
 
-fn run(ready: &Sender<Option<u32>>) {
-    // SAFETY: `GetCurrentThread` returns a pseudo-handle valid on this thread
-    // that does not need closing; higher priority prevents hook timeouts under CPU load.
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+fn install_hooks() -> Option<(HHOOK, HHOOK)> {
+    // SAFETY: the hooks are installed on this thread, which owns the message loop
+    // that services them, and any partial installation is torn down immediately.
+    let (keyboard, mouse) = unsafe {
+        (
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0).ok(),
+            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0).ok(),
+        )
+    };
 
-    // SAFETY: the hooks are installed and removed on this thread, and the
-    // message loop between the two calls is what keeps them alive.
-    unsafe {
-        // Only whether a hook exists matters from here on, and a handle is
-        // Copy where a Result is not.
-        let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0).ok();
-        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0).ok();
-
-        let (Some(mut keyboard), Some(mut mouse)) = (keyboard, mouse) else {
+    match (keyboard, mouse) {
+        (Some(keyboard), Some(mouse)) => Some((keyboard, mouse)),
+        (keyboard, mouse) => {
             // Whichever one Windows did accept has to come back down here.
             // This thread is about to end, and Windows goes on calling a hook
             // whose owner is gone until it times out - with the only handle
             // that could remove it dropped along with this frame.
             take_down([keyboard, mouse]);
+            None
+        }
+    }
+}
 
-            let _ = ready.send(None);
-            return;
-        };
+fn run(ready: &Sender<Option<u32>>) {
+    // SAFETY: `GetCurrentThread` returns a pseudo-handle valid on this thread
+    // that does not need closing; higher priority prevents hook timeouts under CPU load.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 
-        let _ = ready.send(Some(GetCurrentThreadId()));
+    let Some((mut keyboard, mut mouse)) = install_hooks() else {
+        let _ = ready.send(None);
+        return;
+    };
 
-        // A thread timer: no window, so the message arrives here rather than
-        // through a window procedure. Zero asks Windows to pick the id.
-        let timer = SetTimer(None, 0, REARM_INTERVAL_MS, None);
+    // SAFETY: returns the OS id of the current thread with no preconditions.
+    let _ = ready.send(Some(unsafe { GetCurrentThreadId() }));
 
-        let mut message = MSG::default();
-        loop {
-            // Three answers, not two: a positive number is a message, zero is
-            // the quit request, and -1 is a failure. Reading -1 as "carry on"
-            // is what turns a broken loop into a busy one.
-            let waiting = GetMessageW(&mut message, None, 0, 0).0;
-            if waiting <= 0 {
-                break;
-            }
+    // A thread timer: no window, so the message arrives here rather than
+    // through a window procedure. Zero asks Windows to pick the id.
+    // SAFETY: thread-owned timer with no HWND or callback; cleaned up via `KillTimer`.
+    let timer = unsafe { SetTimer(None, 0, REARM_INTERVAL_MS, None) };
 
-            if message.message == WM_TIMER {
-                rearm(WH_KEYBOARD_LL, &mut keyboard, Some(keyboard_hook));
-                rearm(WH_MOUSE_LL, &mut mouse, Some(mouse_hook));
-                continue;
-            }
+    let mut message = MSG::default();
+    loop {
+        // Three answers, not two: a positive number is a message, zero is
+        // the quit request, and -1 is a failure. Reading -1 as "carry on"
+        // is what turns a broken loop into a busy one.
+        // SAFETY: `message` is owned for the duration of the blocking read.
+        let waiting = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
+        if waiting <= 0 {
+            break;
+        }
 
+        if message.message == WM_TIMER {
+            rearm(WH_KEYBOARD_LL, &mut keyboard, Some(keyboard_hook));
+            rearm(WH_MOUSE_LL, &mut mouse, Some(mouse_hook));
+            continue;
+        }
+
+        // SAFETY: `message` was filled by `GetMessageW` on this thread.
+        unsafe {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+    }
 
-        if timer != 0 {
+    if timer != 0 {
+        // SAFETY: `timer` was created on this thread by `SetTimer` above.
+        unsafe {
             let _ = KillTimer(None, timer);
         }
-
-        take_down([Some(keyboard), Some(mouse)]);
     }
+
+    take_down([Some(keyboard), Some(mouse)]);
 }
 
 /// Puts a fresh hook in place of `current`, in case Windows has quietly

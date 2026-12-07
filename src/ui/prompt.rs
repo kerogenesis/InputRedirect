@@ -148,35 +148,35 @@ fn next_key_down(timeout_ms: u32) -> KeyPress {
     let deadline = (timeout_ms != INFINITE)
         .then(|| Instant::now() + Duration::from_millis(u64::from(timeout_ms)));
 
-    // SAFETY: the standard input handle is owned by the process.
-    unsafe {
-        let Ok(input) = GetStdHandle(STD_INPUT_HANDLE) else {
-            return KeyPress::Closed;
+    // SAFETY: standard input handle belongs to this process.
+    let Ok(input) = (unsafe { GetStdHandle(STD_INPUT_HANDLE) }) else {
+        return KeyPress::Closed;
+    };
+
+    loop {
+        let left = match deadline {
+            None => INFINITE,
+            Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
+                None => return KeyPress::None,
+                Some(left) => remaining_timeout_ms(left),
+            },
         };
 
-        loop {
-            let left = match deadline {
-                None => INFINITE,
-                Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
-                    None => return KeyPress::None,
-                    Some(left) => remaining_timeout_ms(left),
-                },
-            };
+        // SAFETY: `input` is a valid console input handle owned by this process.
+        let wait = unsafe { WaitForSingleObject(input, left) };
+        if wait == WAIT_TIMEOUT {
+            return KeyPress::None;
+        }
+        if wait != WAIT_OBJECT_0 {
+            return KeyPress::Closed;
+        }
 
-            let wait = WaitForSingleObject(input, left);
-            if wait == WAIT_TIMEOUT {
-                return KeyPress::None;
-            }
-            if wait != WAIT_OBJECT_0 {
-                return KeyPress::Closed;
-            }
-
-            match read_key_down(input) {
-                Ok(Some(scan_code)) => return KeyPress::ScanCode(scan_code),
-                // A mouse move or a resize: wait out what is left.
-                Ok(None) => {}
-                Err(()) => return KeyPress::Closed,
-            }
+        // SAFETY: `input` is ready and owned by this process.
+        match unsafe { read_key_down(input) } {
+            Ok(Some(scan_code)) => return KeyPress::ScanCode(scan_code),
+            // A mouse move or a resize: wait out what is left.
+            Ok(None) => {}
+            Err(()) => return KeyPress::Closed,
         }
     }
 }

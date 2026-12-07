@@ -227,64 +227,62 @@ fn open_native(path: &str) -> Option<HANDLE> {
 
 fn interface_paths(interface: &GUID) -> Vec<String> {
     let mut paths = Vec::new();
-    // SAFETY: every buffer handed to SetupDi is sized from the size it asked
-    // for, and the set outlives the calls that read from it.
-    unsafe {
-        let Ok(set) = SetupDiGetClassDevsW(
+    // SAFETY: `interface` is a valid GUID pointer; `DeviceInfoSet` destroys `set` on exit.
+    let Ok(set) = (unsafe {
+        SetupDiGetClassDevsW(
             Some(interface),
             PCWSTR::null(),
             None,
             DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
-        ) else {
-            return paths;
+        )
+    }) else {
+        return paths;
+    };
+    let set = DeviceInfoSet::new(set);
+
+    let mut index = 0;
+    loop {
+        let mut data = SP_DEVICE_INTERFACE_DATA {
+            cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+            ..Default::default()
         };
-        let set = DeviceInfoSet::new(set);
-        let mut index = 0;
-        loop {
-            let mut data = SP_DEVICE_INTERFACE_DATA {
-                cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
-                ..Default::default()
-            };
-            if SetupDiEnumDeviceInterfaces(set.handle(), None, interface, index, &mut data).is_err()
-            {
-                break;
-            }
-            index += 1;
-            let mut needed = 0;
-            let _ = SetupDiGetDeviceInterfaceDetailW(
-                set.handle(),
-                &data,
-                None,
-                0,
-                Some(&mut needed),
-                None,
-            );
-            if needed == 0 {
-                continue;
-            }
-            let mut buffer = vec![0u32; (needed as usize).div_ceil(4)];
-            let detail = buffer
-                .as_mut_ptr()
-                .cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
-            (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
-            if SetupDiGetDeviceInterfaceDetailW(
-                set.handle(),
-                &data,
-                Some(detail),
-                needed,
-                None,
-                None,
-            )
-            .is_ok()
-            {
-                let text = PCWSTR((*detail).DevicePath.as_ptr()).to_string();
-                if let Ok(path) = text {
-                    paths.push(to_native_path(&path));
-                }
-            }
+        // SAFETY: `set.handle()` is valid and `data.cbSize` is initialized above.
+        if unsafe { SetupDiEnumDeviceInterfaces(set.handle(), None, interface, index, &mut data) }
+            .is_err()
+        {
+            break;
+        }
+        index += 1;
+        if let Some(path) = interface_device_path(set.handle(), &data) {
+            paths.push(path);
         }
     }
     paths
+}
+
+fn interface_device_path(set: HDEVINFO, data: &SP_DEVICE_INTERFACE_DATA) -> Option<String> {
+    let mut needed = 0;
+    // SAFETY: passing `None` with length 0 queries the required buffer size into `needed`.
+    unsafe {
+        let _ = SetupDiGetDeviceInterfaceDetailW(set, data, None, 0, Some(&mut needed), None);
+    }
+    if needed == 0 {
+        return None;
+    }
+
+    let mut buffer = vec![0u32; (needed as usize).div_ceil(4)];
+    let detail = buffer
+        .as_mut_ptr()
+        .cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+    // SAFETY: `buffer` is allocated with `needed` bytes (at least `cbSize` when non-zero)
+    // and aligned for `u32`, matching `SP_DEVICE_INTERFACE_DETAIL_DATA_W` alignment;
+    // the second call writes `DevicePath` as a null-terminated UTF-16 string within `needed`.
+    unsafe {
+        (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+        SetupDiGetDeviceInterfaceDetailW(set, data, Some(detail), needed, None, None).ok()?;
+        let text = PCWSTR((*detail).DevicePath.as_ptr()).to_string().ok()?;
+        Some(to_native_path(&text))
+    }
 }
 
 fn to_native_path(path: &str) -> String {

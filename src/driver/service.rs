@@ -7,7 +7,8 @@ use windows::Win32::System::Services::{
     CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx,
     SC_HANDLE, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP,
     SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS,
-    SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED, StartServiceW,
+    SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOP_PENDING,
+    SERVICE_STOPPED, StartServiceW,
 };
 use windows::core::PCWSTR;
 
@@ -24,11 +25,6 @@ const ALL: [&str; 3] = [BUS, CORE, VIRTUAL_HID];
 /// is what takes the time.
 const TRANSITION_TIMEOUT: Duration = Duration::from_secs(3);
 const TRANSITION_POLL: Duration = Duration::from_millis(50);
-
-const STOPPED: u32 = SERVICE_STOPPED.0;
-const START_PENDING: u32 = SERVICE_START_PENDING.0;
-const STOP_PENDING: u32 = SERVICE_STOP_PENDING.0;
-const RUNNING: u32 = SERVICE_RUNNING.0;
 
 struct ServiceHandle {
     manager: SC_HANDLE,
@@ -70,7 +66,7 @@ pub fn is_present(name: &str) -> bool {
 }
 
 /// The state a service is in, or none when there is nothing to ask.
-fn state(name: &str) -> Option<u32> {
+fn state(name: &str) -> Option<SERVICE_STATUS_CURRENT_STATE> {
     let handle = ServiceHandle::open(name, SERVICE_QUERY_STATUS)?;
     let mut buffer = [0u8; std::mem::size_of::<SERVICE_STATUS_PROCESS>()];
     let mut needed = 0u32;
@@ -90,12 +86,12 @@ fn state(name: &str) -> Option<u32> {
     // asked for; the read makes no assumption about the buffer's alignment.
     let status: SERVICE_STATUS_PROCESS =
         unsafe { std::ptr::read_unaligned(buffer.as_ptr().cast()) };
-    Some(status.dwCurrentState.0)
+    Some(status.dwCurrentState)
 }
 
 #[must_use]
 pub fn is_running(name: &str) -> bool {
-    state(name) == Some(RUNNING)
+    state(name) == Some(SERVICE_RUNNING)
 }
 
 pub fn start(name: &str) -> bool {
@@ -127,15 +123,15 @@ pub fn stop(name: &str) -> bool {
 #[must_use]
 pub fn stop_and_wait(name: &str) -> bool {
     match state(name) {
-        None | Some(STOPPED) => return true,
-        Some(STOP_PENDING) => {}
+        None | Some(SERVICE_STOPPED) => return true,
+        Some(SERVICE_STOP_PENDING) => {}
         Some(_) => {
             if !stop(name) {
                 return false;
             }
         }
     }
-    wait_for_state(STOPPED, || state(name))
+    wait_for_state(SERVICE_STOPPED, || state(name))
 }
 
 /// Starts a service and waits until it is really running.
@@ -145,25 +141,32 @@ pub fn stop_and_wait(name: &str) -> bool {
 #[must_use]
 pub fn start_and_wait(name: &str) -> bool {
     match state(name) {
-        Some(RUNNING) => return true,
+        Some(SERVICE_RUNNING) => return true,
         None => return false,
-        Some(START_PENDING) => {}
+        Some(SERVICE_START_PENDING) => {}
         Some(_) => {
             if !start(name) {
                 return false;
             }
         }
     }
-    wait_for_state(RUNNING, || state(name))
+    wait_for_state(SERVICE_RUNNING, || state(name))
 }
 
-fn wait_for_state(wanted: u32, state: impl FnMut() -> Option<u32>) -> bool {
+fn wait_for_state(
+    wanted: SERVICE_STATUS_CURRENT_STATE,
+    state: impl FnMut() -> Option<SERVICE_STATUS_CURRENT_STATE>,
+) -> bool {
     wait_until(Instant::now() + TRANSITION_TIMEOUT, wanted, state)
 }
 
 /// The loop itself, given its deadline outright so tests do not wait for the
 /// real one.
-fn wait_until(deadline: Instant, wanted: u32, mut state: impl FnMut() -> Option<u32>) -> bool {
+fn wait_until(
+    deadline: Instant,
+    wanted: SERVICE_STATUS_CURRENT_STATE,
+    mut state: impl FnMut() -> Option<SERVICE_STATUS_CURRENT_STATE>,
+) -> bool {
     loop {
         if state() == Some(wanted) {
             return true;
@@ -203,7 +206,9 @@ mod tests {
     use super::*;
 
     /// A service that walks through `states` and then stays where it ended.
-    fn faked(states: &'static [u32]) -> impl FnMut() -> Option<u32> {
+    fn faked(
+        states: &'static [SERVICE_STATUS_CURRENT_STATE],
+    ) -> impl FnMut() -> Option<SERVICE_STATUS_CURRENT_STATE> {
         let mut cursor = 0;
         move || {
             let state = states
@@ -219,8 +224,8 @@ mod tests {
     fn a_state_that_is_already_there_is_waited_for_without_delay() {
         assert!(wait_until(
             Instant::now() + Duration::from_secs(1),
-            STOPPED,
-            faked(&[STOPPED]),
+            SERVICE_STOPPED,
+            faked(&[SERVICE_STOPPED]),
         ));
     }
 
@@ -228,8 +233,8 @@ mod tests {
     fn a_state_reached_after_a_pending_moment_is_recognised() {
         assert!(wait_until(
             Instant::now() + Duration::from_secs(1),
-            STOPPED,
-            faked(&[STOP_PENDING, STOPPED]),
+            SERVICE_STOPPED,
+            faked(&[SERVICE_STOP_PENDING, SERVICE_STOPPED]),
         ));
     }
 
@@ -237,10 +242,9 @@ mod tests {
     fn a_state_that_never_arrives_answers_false() {
         let reached = wait_until(
             Instant::now() + Duration::from_millis(150),
-            STOPPED,
-            faked(&[RUNNING]),
+            SERVICE_STOPPED,
+            faked(&[SERVICE_RUNNING]),
         );
-
         assert!(!reached);
     }
 
