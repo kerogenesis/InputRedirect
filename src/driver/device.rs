@@ -61,19 +61,19 @@ pub enum RepeatError {
     ReleasedBeforeFailure,
 }
 
-pub struct Devices {
+pub struct CoreConnection {
     core: Option<HANDLE>,
 }
 
 // SAFETY: the handle is an opaque kernel handle rather than a pointer into this
 // process, so nothing in this type is tied to the thread that opened it.
-unsafe impl Send for Devices {}
+unsafe impl Send for CoreConnection {}
 
 // SAFETY: the driver serialises the requests it receives, and every method here
 // takes the connection by shared reference and mutates nothing behind it.
-unsafe impl Sync for Devices {}
+unsafe impl Sync for CoreConnection {}
 
-impl Devices {
+impl CoreConnection {
     pub fn open() -> Result<Self> {
         for index in 0..=4 {
             let path =
@@ -177,7 +177,7 @@ impl Devices {
     }
 }
 
-impl Drop for Devices {
+impl Drop for CoreConnection {
     fn drop(&mut self) {
         self.close();
     }

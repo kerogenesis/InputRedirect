@@ -38,36 +38,36 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
 const STARTUP_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Finished {
-    Now,
-    AfterRestart,
+pub enum InstallOutcome {
+    Completed,
+    RestartRequired,
 }
 
 pub fn install(drivers: &Path) -> Result<()> {
-    let finished = add_packages(drivers)?;
-    is_the_build_we_speak_to(drivers, finished)
+    let outcome = add_packages(drivers)?;
+    ensure_active_driver_matches(drivers, outcome)
 }
 
-fn add_packages(drivers: &Path) -> Result<Finished> {
-    let mut finished = Finished::Now;
+fn add_packages(drivers: &Path) -> Result<InstallOutcome> {
+    let mut outcome = InstallOutcome::Completed;
     for package in [BUS_PACKAGE, HID_PACKAGE] {
         let path = drivers.join(package);
         if !path.exists() {
             return Err(Error::Install(format!("{package} is missing")));
         }
-        if add_package(&path)? == Finished::AfterRestart {
-            finished = Finished::AfterRestart;
+        if add_package(&path)? == InstallOutcome::RestartRequired {
+            outcome = InstallOutcome::RestartRequired;
         }
     }
-    if bind_root_device(drivers)? == Finished::AfterRestart {
-        finished = Finished::AfterRestart;
+    if bind_root_device(drivers)? == InstallOutcome::RestartRequired {
+        outcome = InstallOutcome::RestartRequired;
     }
     if wait_for_driver() {
-        return Ok(finished);
+        return Ok(outcome);
     }
     service::start_all();
     if wait_for_driver() {
-        Ok(finished)
+        Ok(outcome)
     } else {
         Err(Error::Install(
             "the driver was installed but did not start".to_owned(),
@@ -75,8 +75,8 @@ fn add_packages(drivers: &Path) -> Result<Finished> {
     }
 }
 
-pub fn is_the_build_we_speak_to(drivers: &Path, finished: Finished) -> Result<()> {
-    if finished == Finished::Now {
+pub fn ensure_active_driver_matches(drivers: &Path, outcome: InstallOutcome) -> Result<()> {
+    if outcome == InstallOutcome::Completed {
         return Ok(());
     }
     match version::mismatch(drivers) {
@@ -91,25 +91,25 @@ pub fn is_the_build_we_speak_to(drivers: &Path, finished: Finished) -> Result<()
 
 pub fn replace(drivers: &Path) -> Result<()> {
     service::stop_all();
-    let mut finished = Finished::Now;
-    for published_name in our_published_names()? {
+    let mut outcome = InstallOutcome::Completed;
+    for published_name in published_driver_infs()? {
         let output = pnputil(["/delete-driver", &published_name, "/uninstall", "/force"])?;
         let code = output.status.code().unwrap_or(-1);
         match code {
             0 => {}
-            RESTART_TO_FINISH => finished = Finished::AfterRestart,
+            RESTART_TO_FINISH => outcome = InstallOutcome::RestartRequired,
             _ => {
                 return Err(Error::Install(format!(
                     "{published_name} could not be replaced (code {code}){}",
-                    blamed()
+                    format_open_holders()
                 )));
             }
         }
     }
-    if add_packages(drivers)? == Finished::AfterRestart {
-        finished = Finished::AfterRestart;
+    if add_packages(drivers)? == InstallOutcome::RestartRequired {
+        outcome = InstallOutcome::RestartRequired;
     }
-    is_the_build_we_speak_to(drivers, finished)
+    ensure_active_driver_matches(drivers, outcome)
 }
 
 fn wait_for_driver() -> bool {
@@ -137,11 +137,11 @@ pub fn sanitize_root_devices(drivers: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn bind_root_device(drivers: &Path) -> Result<Finished> {
+pub fn bind_root_device(drivers: &Path) -> Result<InstallOutcome> {
     bind_root_device_with(drivers, root_device_exists())
 }
 
-fn bind_root_device_with(drivers: &Path, exists: bool) -> Result<Finished> {
+fn bind_root_device_with(drivers: &Path, exists: bool) -> Result<InstallOutcome> {
     if !exists {
         create_root_device()?;
     }
@@ -160,9 +160,9 @@ fn bind_root_device_with(drivers: &Path, exists: bool) -> Result<Finished> {
         .map_err(|error| Error::Install(format!("the driver could not be bound: {error}")))?;
     }
     if reboot_required.as_bool() {
-        Ok(Finished::AfterRestart)
+        Ok(InstallOutcome::RestartRequired)
     } else {
-        Ok(Finished::Now)
+        Ok(InstallOutcome::Completed)
     }
 }
 
@@ -170,9 +170,9 @@ pub fn root_device_exists() -> bool {
     count_devices(ROOT_HARDWARE_ID) > 0
 }
 
-pub fn remove_root_device() -> i32 {
+pub fn remove_root_device() -> usize {
     let enumerator = wide("ROOT");
-    let mut removed = 0;
+    let mut removed = 0usize;
     // SAFETY: the buffer is sized by us and the set outlives the loop.
     unsafe {
         let Ok(set) = SetupDiGetClassDevsW(
@@ -247,11 +247,11 @@ enum Leftovers {
     Remove,
 }
 
-pub fn leftover_devices() -> i32 {
+pub fn leftover_devices() -> usize {
     visit_leftover_devices(Leftovers::Count)
 }
 
-pub fn remove_leftover_devices() -> i32 {
+pub fn remove_leftover_devices() -> usize {
     visit_leftover_devices(Leftovers::Remove)
 }
 
@@ -260,7 +260,7 @@ const KEYBOARD_HARDWARE_ID: &str = r"HID\VID_046D&PID_C232";
 const VIRTUAL_MOUSE_HWID: &str = r"LGHUBDevice\VID_046D&PID_C231";
 const VIRTUAL_KEYBOARD_HWID: &str = r"LGHUBDevice\VID_046D&PID_C232";
 
-fn is_our_virtual_device(set: HDEVINFO, info: &SP_DEVINFO_DATA) -> bool {
+fn is_virtual_hid_device(set: HDEVINFO, info: &SP_DEVINFO_DATA) -> bool {
     has_any_hardware_id(
         set,
         info,
@@ -273,8 +273,8 @@ fn is_our_virtual_device(set: HDEVINFO, info: &SP_DEVINFO_DATA) -> bool {
     )
 }
 
-fn visit_leftover_devices(action: Leftovers) -> i32 {
-    let mut found = 0;
+fn visit_leftover_devices(action: Leftovers) -> usize {
+    let mut found = 0usize;
     let scope = match action {
         Leftovers::Count => DIGCF_ALLCLASSES | DIGCF_PRESENT,
         Leftovers::Remove => DIGCF_ALLCLASSES,
@@ -298,7 +298,7 @@ fn visit_leftover_devices(action: Leftovers) -> i32 {
                 if SetupDiEnumDeviceInfo(set.handle(), index, &mut info).is_err() {
                     break;
                 }
-                if !is_our_virtual_device(set.handle(), &info) {
+                if !is_virtual_hid_device(set.handle(), &info) {
                     index += 1;
                     continue;
                 }
@@ -323,30 +323,30 @@ fn visit_leftover_devices(action: Leftovers) -> i32 {
 
 pub fn uninstall() -> Result<()> {
     service::stop_all();
-    let ours = our_published_names()?;
-    if ours.is_empty() {
+    let published = published_driver_infs()?;
+    if published.is_empty() {
         return Err(Error::Uninstall(
             "the driver is not present in the driver store".to_owned(),
         ));
     }
-    for published_name in ours {
+    for published_name in published {
         let output = pnputil(["/delete-driver", &published_name, "/uninstall", "/force"])?;
         let code = output.status.code().unwrap_or(-1);
         if code != 0 && code != RESTART_TO_FINISH {
             return Err(Error::Uninstall(format!(
                 "{published_name} could not be removed (code {code}){}",
-                blamed()
+                format_open_holders()
             )));
         }
     }
     Ok(())
 }
 
-fn blamed() -> String {
-    blame(&holders::of(&version::installed_binaries()))
+fn format_open_holders() -> String {
+    append_open_holders(&holders::of(&version::installed_binaries()))
 }
 
-fn blame(holders: &[String]) -> String {
+fn append_open_holders(holders: &[String]) -> String {
     if holders.is_empty() {
         String::new()
     } else {
@@ -354,7 +354,7 @@ fn blame(holders: &[String]) -> String {
     }
 }
 
-fn our_published_names() -> Result<Vec<String>> {
+fn published_driver_infs() -> Result<Vec<String>> {
     let from_database: Vec<String> = [BUS_PACKAGE, HID_PACKAGE]
         .into_iter()
         .flat_map(store::published_names)
@@ -364,17 +364,17 @@ fn our_published_names() -> Result<Vec<String>> {
     }
     Ok(installed_packages()?
         .into_iter()
-        .filter(Package::is_ours)
+        .filter(Package::is_logitech_package)
         .map(|package| package.published_name)
         .collect())
 }
 
-fn add_package(path: &Path) -> Result<Finished> {
+fn add_package(path: &Path) -> Result<InstallOutcome> {
     let path = path.display().to_string();
     let output = pnputil(["/add-driver", &path, "/install"])?;
     match output.status.code().unwrap_or(-1) {
-        0 => Ok(Finished::Now),
-        RESTART_TO_FINISH => Ok(Finished::AfterRestart),
+        0 => Ok(InstallOutcome::Completed),
+        RESTART_TO_FINISH => Ok(InstallOutcome::RestartRequired),
         code => Err(Error::Install(format!(
             "the package could not be added to the system (code {code})"
         ))),
@@ -402,7 +402,7 @@ fn pnputil<const N: usize>(arguments: [&str; N]) -> Result<Output> {
             "the system installer could not be run: {error}"
         ))),
         Err(_) => {
-            process::terminate_wide(id, |name| eq_ascii_ignore_case_wide(name, INSTALLER));
+            process::terminate_matching_name(id, |name| eq_ascii_ignore_case_wide(name, INSTALLER));
             Err(Error::Install(format!(
                 "the system installer did not finish within {} seconds",
                 INSTALLER_TIMEOUT.as_secs()
@@ -424,7 +424,7 @@ struct Package {
 }
 
 impl Package {
-    fn is_ours(&self) -> bool {
+    fn is_logitech_package(&self) -> bool {
         [BUS_PACKAGE, HID_PACKAGE]
             .into_iter()
             .any(|package| self.original_name.eq_ignore_ascii_case(package))
@@ -544,7 +544,7 @@ mod tests {
     fn published_names(listing: &str) -> Vec<String> {
         parse_packages(listing)
             .into_iter()
-            .filter(Package::is_ours)
+            .filter(Package::is_logitech_package)
             .map(|package| package.published_name)
             .collect()
     }
@@ -565,14 +565,19 @@ mod tests {
 
     #[test]
     fn an_installation_that_finished_now_is_not_waiting_on_a_restart() {
-        let answer = is_the_build_we_speak_to(Path::new(r"Z:\no\such\folder"), Finished::Now);
+        let answer = ensure_active_driver_matches(
+            Path::new(r"Z:\no\such\folder"),
+            InstallOutcome::Completed,
+        );
         assert!(answer.is_ok());
     }
 
     #[test]
     fn a_deferred_installation_with_nothing_to_compare_carries_on() {
-        let answer =
-            is_the_build_we_speak_to(Path::new(r"Z:\no\such\folder"), Finished::AfterRestart);
+        let answer = ensure_active_driver_matches(
+            Path::new(r"Z:\no\such\folder"),
+            InstallOutcome::RestartRequired,
+        );
         assert!(answer.is_ok());
     }
 

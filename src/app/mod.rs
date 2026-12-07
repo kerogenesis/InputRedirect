@@ -71,7 +71,7 @@ impl App {
             if let Some(outcome) = self.remove_driver() {
                 return Ok(outcome);
             }
-            self.screen.report(Tone::Muted, "Nothing was removed");
+            self.screen.print_status(Tone::Muted, "Nothing was removed");
             return Ok(Outcome::Finished);
         }
 
@@ -116,8 +116,9 @@ impl App {
             }
         }
 
-        self.screen.blank();
-        self.screen.report(Tone::Done, requested.active_message());
+        self.screen.print_blank();
+        self.screen
+            .print_status(Tone::Done, requested.active_message());
 
         loop {
             std::thread::park();
@@ -125,23 +126,23 @@ impl App {
     }
 
     fn start(&mut self) -> Result<()> {
-        self.screen.banner();
+        self.screen.print_banner();
         let screen = &self.screen;
-        let driver = Driver::connect(&mut |step: Step| {
+        let driver = Driver::connect(|step: Step| {
             let tone = if step == Step::InstallingDriver {
                 Tone::Working
             } else {
                 Tone::Done
             };
-            screen.report(tone, &step.to_string());
+            screen.print_status(tone, &step.to_string());
         })?;
 
         let driver = Arc::new(driver);
         self.engine = Some(Engine::install(Arc::clone(&driver))?);
         self.driver = Some(driver);
-        self.screen.report(Tone::Done, "Ready");
+        self.screen.print_status(Tone::Done, "Ready");
         sleep(SETTLE);
-        self.screen.say(
+        self.screen.set_status(
             Tone::Muted,
             "Nothing is redirected yet. Press 1 or 2 to start.",
         );
@@ -149,15 +150,15 @@ impl App {
     }
 
     fn shut_down(&mut self) -> Outcome {
-        self.screen.begin_screen();
-        self.screen.report(Tone::Working, "Shutting down");
+        self.screen.reset_screen();
+        self.screen.print_status(Tone::Working, "Shutting down");
         if let Some(engine) = self.engine.take() {
             engine.stop();
         }
         self.driver = None;
         self.screen
-            .report(Tone::Done, "Your keyboard and mouse are back to normal");
-        self.screen.blank();
+            .print_status(Tone::Done, "Your keyboard and mouse are back to normal");
+        self.screen.print_blank();
         Outcome::Finished
     }
 

@@ -95,7 +95,7 @@ pub fn discard_pending_keys() {
 /// window dies with the process. Started from a shell that was already there,
 /// the window outlives us and stopping to ask for a key would only be in the
 /// way - so this asks who else is using the console first.
-pub fn wait_before_the_window_closes() {
+pub fn wait_if_console_owned() {
     if !owns_the_window() {
         return;
     }
@@ -159,7 +159,7 @@ fn next_key_down(timeout_ms: u32) -> KeyPress {
                 None => INFINITE,
                 Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
                     None => return KeyPress::None,
-                    Some(left) => milliseconds_of(left),
+                    Some(left) => remaining_timeout_ms(left),
                 },
             };
 
@@ -182,7 +182,7 @@ fn next_key_down(timeout_ms: u32) -> KeyPress {
 }
 
 /// A wait in milliseconds, kept below the value that means "forever".
-fn milliseconds_of(left: Duration) -> u32 {
+fn remaining_timeout_ms(left: Duration) -> u32 {
     u32::try_from(left.as_millis())
         .unwrap_or(u32::MAX)
         .min(INFINITE - 1)
@@ -245,9 +245,9 @@ mod tests {
     /// What is left of the tick is passed on as it is.
     #[test]
     fn the_time_left_is_asked_for_in_milliseconds() {
-        assert_eq!(milliseconds_of(Duration::from_millis(0)), 0);
+        assert_eq!(remaining_timeout_ms(Duration::from_millis(0)), 0);
         assert_eq!(
-            milliseconds_of(Duration::from_millis(u64::from(TICK_MS))),
+            remaining_timeout_ms(Duration::from_millis(u64::from(TICK_MS))),
             TICK_MS
         );
     }
@@ -256,7 +256,7 @@ mod tests {
     /// value that means the tick never arrives.
     #[test]
     fn a_wait_longer_than_windows_can_count_is_not_mistaken_for_forever() {
-        assert!(milliseconds_of(Duration::from_hours(8760)) < INFINITE);
-        assert!(milliseconds_of(Duration::MAX) < INFINITE);
+        assert!(remaining_timeout_ms(Duration::from_hours(8760)) < INFINITE);
+        assert!(remaining_timeout_ms(Duration::MAX) < INFINITE);
     }
 }

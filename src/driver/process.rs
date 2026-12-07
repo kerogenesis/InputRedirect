@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::{
 use windows::core::PWSTR;
 
 /// Long enough for any path Windows will hand back, including the long ones.
-const LONGEST_PATH: usize = 1024;
+const MAX_PATH_UNITS: usize = 1024;
 
 /// A handle that is closed when it goes out of scope.
 ///
@@ -37,7 +37,7 @@ impl Drop for OwnedHandle {
     }
 }
 
-pub fn any_wide(wanted: impl Fn(&[u16]) -> bool) -> bool {
+pub fn any_matching_name(wanted: impl Fn(&[u16]) -> bool) -> bool {
     let mut matched = false;
     for_each_process(|entry| {
         if wanted(wide_name_of(entry)) {
@@ -49,7 +49,7 @@ pub fn any_wide(wanted: impl Fn(&[u16]) -> bool) -> bool {
     matched
 }
 
-pub fn ids_of_wide(wanted: impl Fn(&[u16]) -> bool) -> Vec<u32> {
+pub fn pids_matching_name(wanted: impl Fn(&[u16]) -> bool) -> Vec<u32> {
     let mut found = Vec::new();
     for_each_process(|entry| {
         if wanted(wide_name_of(entry)) {
@@ -62,7 +62,7 @@ pub fn ids_of_wide(wanted: impl Fn(&[u16]) -> bool) -> Vec<u32> {
 
 #[cfg(test)]
 pub fn ids_of(wanted: impl Fn(&str) -> bool) -> Vec<u32> {
-    ids_of_wide(|units| wanted(&String::from_utf16_lossy(units)))
+    pids_matching_name(|units| wanted(&String::from_utf16_lossy(units)))
 }
 
 fn for_each_process(mut visit: impl FnMut(&PROCESSENTRY32W) -> bool) {
@@ -104,7 +104,7 @@ fn for_each_process(mut visit: impl FnMut(&PROCESSENTRY32W) -> bool) {
 ///
 /// A process that has already gone, or one we are not allowed to close, is not
 /// reported: either way it is not in the way any more.
-pub fn terminate_wide(process: u32, wanted: impl Fn(&[u16]) -> bool) {
+pub fn terminate_matching_name(process: u32, wanted: impl Fn(&[u16]) -> bool) {
     // SAFETY: the handle is owned by the guard below and closed with it.
     let opened = unsafe {
         OpenProcess(
@@ -119,7 +119,7 @@ pub fn terminate_wide(process: u32, wanted: impl Fn(&[u16]) -> bool) {
     };
     let handle = OwnedHandle(handle);
 
-    let mut buffer = [0u16; LONGEST_PATH];
+    let mut buffer = [0u16; MAX_PATH_UNITS];
     if image_name_slice(handle.get(), &mut buffer).is_some_and(wanted) {
         // SAFETY: the handle names the process whose image was just read.
         unsafe {
@@ -130,14 +130,14 @@ pub fn terminate_wide(process: u32, wanted: impl Fn(&[u16]) -> bool) {
 
 #[cfg(test)]
 pub fn terminate(process: u32, wanted: impl Fn(&str) -> bool) {
-    terminate_wide(process, |units| wanted(&String::from_utf16_lossy(units)));
+    terminate_matching_name(process, |units| wanted(&String::from_utf16_lossy(units)));
 }
 
 /// The file name of the running image behind a handle, without its directory.
 ///
 /// `None` when Windows will not say - a process that is already exiting, or one
 /// this program may not ask about. Nothing is closed on an answer like that.
-fn image_name_slice(handle: HANDLE, buffer: &mut [u16; LONGEST_PATH]) -> Option<&[u16]> {
+fn image_name_slice(handle: HANDLE, buffer: &mut [u16; MAX_PATH_UNITS]) -> Option<&[u16]> {
     let mut written = buffer.len() as u32;
 
     // SAFETY: the buffer is described with its real length, and Windows writes
@@ -165,7 +165,7 @@ fn file_name_from_wide_path(path: &[u16]) -> &[u16] {
 
 #[cfg(test)]
 fn image_name(handle: HANDLE) -> Option<String> {
-    let mut buffer = [0u16; LONGEST_PATH];
+    let mut buffer = [0u16; MAX_PATH_UNITS];
     image_name_slice(handle, &mut buffer).map(String::from_utf16_lossy)
 }
 
@@ -173,8 +173,8 @@ fn image_name(handle: HANDLE) -> Option<String> {
 /// follows it in the fixed-size field.
 fn wide_name_of(entry: &PROCESSENTRY32W) -> &[u16] {
     let name = &entry.szExeFile;
-    let padding = name.iter().position(|&unit| unit == 0);
-    &name[..padding.unwrap_or(name.len())]
+    let nul_pos = name.iter().position(|&unit| unit == 0);
+    &name[..nul_pos.unwrap_or(name.len())]
 }
 
 #[cfg(test)]

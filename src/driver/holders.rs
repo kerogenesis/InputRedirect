@@ -25,7 +25,7 @@ use super::wide;
 /// How many holders are worth naming. A user reads the first few and acts on
 /// them; a full register of every process that touched a file would be a wall
 /// of text in a message that has to fit on one line.
-const MOST_NAMES: usize = 4;
+const MAX_REPORTED_HOLDERS: usize = 4;
 
 /// Names the processes holding any of `files` open.
 ///
@@ -54,7 +54,7 @@ pub fn of(files: &[PathBuf]) -> Vec<String> {
     let registered = unsafe { RmRegisterResources(session, Some(pointers.as_slice()), None, None) };
 
     let mut names = if registered == ERROR_SUCCESS {
-        holders(session)
+        describe_session_holders(session)
     } else {
         Vec::new()
     };
@@ -66,7 +66,7 @@ pub fn of(files: &[PathBuf]) -> Vec<String> {
 
     names.sort();
     names.dedup();
-    names.truncate(MOST_NAMES);
+    names.truncate(MAX_REPORTED_HOLDERS);
 
     names
 }
@@ -87,8 +87,11 @@ fn start_session() -> Option<u32> {
 }
 
 /// The holders of everything registered in the session.
-fn holders(session: u32) -> Vec<String> {
-    list(session).iter().map(describe).collect()
+fn describe_session_holders(session: u32) -> Vec<String> {
+    query_session_processes(session)
+        .iter()
+        .map(format_process)
+        .collect()
 }
 
 /// Asks for the list, once with room for a few holders and once more with room
@@ -97,8 +100,8 @@ fn holders(session: u32) -> Vec<String> {
 /// The second ask is not an optimisation: when the array is too small Windows
 /// fills in nothing at all and only reports how much room it wanted, so without
 /// asking again there would be no list to read.
-fn list(session: u32) -> Vec<RM_PROCESS_INFO> {
-    let mut room = MOST_NAMES;
+fn query_session_processes(session: u32) -> Vec<RM_PROCESS_INFO> {
+    let mut room = MAX_REPORTED_HOLDERS;
 
     for _ in 0..2 {
         let mut found = vec![RM_PROCESS_INFO::default(); room];
@@ -135,10 +138,10 @@ fn list(session: u32) -> Vec<RM_PROCESS_INFO> {
 
 /// A holder the way a user would look for it: the name they see in Task Manager
 /// and the number they can find it by when two copies are running.
-fn describe(holder: &RM_PROCESS_INFO) -> String {
+fn format_process(holder: &RM_PROCESS_INFO) -> String {
     let name = &holder.strAppName;
-    let padding = name.iter().position(|&unit| unit == 0);
-    let name = String::from_utf16_lossy(&name[..padding.unwrap_or(name.len())]);
+    let nul_pos = name.iter().position(|&unit| unit == 0);
+    let name = String::from_utf16_lossy(&name[..nul_pos.unwrap_or(name.len())]);
     let process = holder.Process.dwProcessId;
 
     if name.is_empty() {
@@ -165,7 +168,7 @@ mod tests {
     #[test]
     fn a_holder_is_named_the_way_a_user_would_look_for_it() {
         assert_eq!(
-            describe(&holder("lghub_agent.exe", 1234)),
+            format_process(&holder("lghub_agent.exe", 1234)),
             "lghub_agent.exe (process 1234)"
         );
     }
@@ -174,7 +177,7 @@ mod tests {
     /// number is still worth printing, and an empty pair of brackets is not.
     #[test]
     fn a_holder_without_a_name_is_still_named_by_its_number() {
-        assert_eq!(describe(&holder("", 4)), "process 4");
+        assert_eq!(format_process(&holder("", 4)), "process 4");
     }
 
     #[test]

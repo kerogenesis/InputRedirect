@@ -33,16 +33,16 @@ const BUTTON_SLOTS: usize = 8 * 2;
 
 /// The echoes still owed for one key or button, and when they stop counting.
 #[derive(Clone, Copy, Debug)]
-struct Pending {
+struct PendingEcho {
     count: NonZeroU8,
     expires_at: Instant,
 }
 
-const _: () = assert!(size_of::<Option<Pending>>() == size_of::<Pending>());
+const _: () = assert!(size_of::<Option<PendingEcho>>() == size_of::<PendingEcho>());
 #[derive(Debug)]
 pub struct EchoFilter {
-    keys: [Option<Pending>; KEY_SLOTS],
-    buttons: [Option<Pending>; BUTTON_SLOTS],
+    keys: [Option<PendingEcho>; KEY_SLOTS],
+    buttons: [Option<PendingEcho>; BUTTON_SLOTS],
 }
 
 impl Default for EchoFilter {
@@ -65,11 +65,11 @@ impl EchoFilter {
 
     /// True when this event is an echo of one of ours, which also consumes it.
     pub fn take_key(&mut self, usage: u8, pressed: bool) -> bool {
-        let index = slot(usage, pressed);
+        let index = key_slot(usage, pressed);
         if self.keys[index].is_none() {
             return false;
         }
-        decrement(&mut self.keys[index], Instant::now())
+        consume_pending(&mut self.keys[index], Instant::now())
     }
 
     pub fn take_button(&mut self, button: MouseButtons, pressed: bool) -> bool {
@@ -79,7 +79,7 @@ impl EchoFilter {
         if self.buttons[index].is_none() {
             return false;
         }
-        decrement(&mut self.buttons[index], Instant::now())
+        consume_pending(&mut self.buttons[index], Instant::now())
     }
     pub fn clear(&mut self) {
         self.clear_keys();
@@ -101,31 +101,31 @@ impl EchoFilter {
     // sleeping through it.
 
     fn expect_key_at(&mut self, usage: u8, pressed: bool, now: Instant) {
-        increment(&mut self.keys[slot(usage, pressed)], now);
+        record_pending(&mut self.keys[key_slot(usage, pressed)], now);
     }
 
     fn expect_button_at(&mut self, button: MouseButtons, pressed: bool, now: Instant) {
         if let Some(index) = button_slot(button, pressed) {
-            increment(&mut self.buttons[index], now);
+            record_pending(&mut self.buttons[index], now);
         }
     }
 
     #[cfg(test)]
     fn take_key_at(&mut self, usage: u8, pressed: bool, now: Instant) -> bool {
-        decrement(&mut self.keys[slot(usage, pressed)], now)
+        consume_pending(&mut self.keys[key_slot(usage, pressed)], now)
     }
 
     #[cfg(test)]
     fn take_button_at(&mut self, button: MouseButtons, pressed: bool, now: Instant) -> bool {
         match button_slot(button, pressed) {
-            Some(index) => decrement(&mut self.buttons[index], now),
+            Some(index) => consume_pending(&mut self.buttons[index], now),
             None => false,
         }
     }
 }
 
 /// Press and release are counted apart, so the direction is the low bit.
-fn slot(index: u8, pressed: bool) -> usize {
+fn key_slot(index: u8, pressed: bool) -> usize {
     usize::from(index) << 1 | usize::from(pressed)
 }
 
@@ -137,12 +137,12 @@ fn button_slot(button: MouseButtons, pressed: bool) -> Option<usize> {
         return None;
     }
 
-    Some(slot(bit.trailing_zeros() as u8, pressed))
+    Some(key_slot(bit.trailing_zeros() as u8, pressed))
 }
 
 /// Each new injection pushes the deadline out, so a held key repeating stays
 /// expected for as long as it repeats.
-fn increment(slot: &mut Option<Pending>, now: Instant) {
+fn record_pending(slot: &mut Option<PendingEcho>, now: Instant) {
     let expires_at = now + ECHO_LIFETIME;
     match slot {
         Some(pending) => {
@@ -151,7 +151,7 @@ fn increment(slot: &mut Option<Pending>, now: Instant) {
             pending.expires_at = expires_at;
         }
         None => {
-            *slot = Some(Pending {
+            *slot = Some(PendingEcho {
                 count: ONE,
                 expires_at,
             });
@@ -159,11 +159,10 @@ fn increment(slot: &mut Option<Pending>, now: Instant) {
     }
 }
 
-fn decrement(slot: &mut Option<Pending>, now: Instant) -> bool {
+fn consume_pending(slot: &mut Option<PendingEcho>, now: Instant) -> bool {
     let Some(pending) = slot.as_mut() else {
         return false;
     };
-
     // A stale count is dropped whole, and the event that found it is treated as
     // the user's own.
     if pending.expires_at <= now {
@@ -354,6 +353,6 @@ mod tests {
         }
 
         assert!(!filter.take_key_at(0x04, true, sent));
-        assert!(filter.keys[slot(0x04, true)].is_none());
+        assert!(filter.keys[key_slot(0x04, true)].is_none());
     }
 }

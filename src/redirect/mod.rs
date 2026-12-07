@@ -23,7 +23,7 @@ pub struct Stats {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Snapshot {
+pub struct EngineSnapshot {
     pub keyboard_enabled: bool,
     pub mouse_enabled: bool,
     pub stats: Stats,
@@ -35,7 +35,7 @@ pub enum Decision {
     PassThrough,
 }
 
-struct Shared {
+struct RedirectState {
     driver: Option<Arc<Driver>>,
     keyboard_enabled: bool,
     mouse_enabled: bool,
@@ -46,13 +46,13 @@ struct Shared {
     stats: Stats,
 }
 
-static SHARED: OnceLock<Mutex<Shared>> = OnceLock::new();
+static STATE: OnceLock<Mutex<RedirectState>> = OnceLock::new();
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_ENABLED: AtomicBool = AtomicBool::new(false);
 static MOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
 
-fn state() -> Option<MutexGuard<'static, Shared>> {
-    let lock = SHARED.get()?;
+fn lock_state() -> Option<MutexGuard<'static, RedirectState>> {
+    let lock = STATE.get()?;
     Some(lock.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
@@ -67,7 +67,7 @@ impl Engine {
                 "the redirect engine is already installed".to_owned(),
             ));
         }
-        let fresh = Shared {
+        let fresh = RedirectState {
             driver: Some(driver),
             keyboard_enabled: false,
             mouse_enabled: false,
@@ -79,10 +79,10 @@ impl Engine {
         };
         KEYBOARD_ENABLED.store(false, Ordering::Release);
         MOUSE_ENABLED.store(false, Ordering::Release);
-        match state() {
+        match lock_state() {
             Some(mut existing) => *existing = fresh,
             None => {
-                let _ = SHARED.set(Mutex::new(fresh));
+                let _ = STATE.set(Mutex::new(fresh));
             }
         }
         match hook::HookThread::spawn() {
@@ -129,8 +129,8 @@ impl Engine {
     }
 
     #[must_use]
-    pub fn snapshot(&self) -> Snapshot {
-        self.read(|shared| Snapshot {
+    pub fn snapshot(&self) -> EngineSnapshot {
+        self.read(|shared| EngineSnapshot {
             keyboard_enabled: shared.keyboard_enabled,
             mouse_enabled: shared.mouse_enabled,
             stats: shared.stats,
@@ -148,16 +148,16 @@ impl Engine {
         let _ = self.update(|shared| shared.driver = None);
     }
 
-    fn read<T>(&self, reader: impl FnOnce(&Shared) -> T) -> Option<T> {
-        state().map(|shared| reader(&shared))
+    fn read<T>(&self, reader: impl FnOnce(&RedirectState) -> T) -> Option<T> {
+        lock_state().map(|shared| reader(&shared))
     }
 
-    fn update<T>(&self, updater: impl FnOnce(&mut Shared) -> T) -> Option<T> {
-        state().map(|mut shared| updater(&mut shared))
+    fn update<T>(&self, updater: impl FnOnce(&mut RedirectState) -> T) -> Option<T> {
+        lock_state().map(|mut shared| updater(&mut shared))
     }
 }
 
-fn apply_keyboard(shared: &mut Shared, enabled: bool) -> Option<Arc<Driver>> {
+fn apply_keyboard(shared: &mut RedirectState, enabled: bool) -> Option<Arc<Driver>> {
     shared.keyboard_enabled = enabled;
     KEYBOARD_ENABLED.store(enabled, Ordering::Release);
     if enabled {
@@ -169,7 +169,7 @@ fn apply_keyboard(shared: &mut Shared, enabled: bool) -> Option<Arc<Driver>> {
     shared.driver.clone()
 }
 
-fn apply_mouse(shared: &mut Shared, enabled: bool) -> Option<Arc<Driver>> {
+fn apply_mouse(shared: &mut RedirectState, enabled: bool) -> Option<Arc<Driver>> {
     shared.mouse_enabled = enabled;
     MOUSE_ENABLED.store(enabled, Ordering::Release);
     if enabled {
@@ -202,7 +202,7 @@ impl Drop for Engine {
 
 pub fn emergency_stop() {
     let driver = {
-        let Some(mut shared) = state() else {
+        let Some(mut shared) = lock_state() else {
             return;
         };
         shared.keyboard_enabled = false;
@@ -228,7 +228,7 @@ enum KeyOutcome {
 }
 
 fn decide_key(
-    shared: &mut Shared,
+    shared: &mut RedirectState,
     usage: u8,
     pressed: bool,
     still_held: impl FnOnce(Modifiers) -> Modifiers,
@@ -261,7 +261,7 @@ fn decide_key(
     KeyOutcome::Send(report)
 }
 
-fn commit_key(shared: &mut Shared, report: KeyboardReport, usage: u8, pressed: bool) {
+fn commit_key(shared: &mut RedirectState, report: KeyboardReport, usage: u8, pressed: bool) {
     shared.keyboard = report;
     shared.echo.expect_key(usage, pressed);
     if pressed {
@@ -270,7 +270,7 @@ fn commit_key(shared: &mut Shared, report: KeyboardReport, usage: u8, pressed: b
 }
 
 fn apply_repeat_result(
-    shared: &mut Shared,
+    shared: &mut RedirectState,
     usage: u8,
     release_report: KeyboardReport,
     result: std::result::Result<(), RepeatError>,
@@ -302,7 +302,7 @@ fn on_key(event: KeyEvent) -> Decision {
     let Some(usage) = ScanCode::new(event.scan_code, event.extended).hid_usage() else {
         return Decision::PassThrough;
     };
-    let Some(mut shared) = state() else {
+    let Some(mut shared) = lock_state() else {
         return Decision::PassThrough;
     };
     if !shared.keyboard_enabled || shared.driver.is_none() {
@@ -334,7 +334,7 @@ fn on_key(event: KeyEvent) -> Decision {
     }
 }
 
-fn decide_button(shared: &mut Shared, event: ButtonEvent) -> Option<MouseButtons> {
+fn decide_button(shared: &mut RedirectState, event: ButtonEvent) -> Option<MouseButtons> {
     if shared.echo.take_button(event.button, event.pressed) {
         return None;
     }
@@ -349,7 +349,7 @@ fn decide_button(shared: &mut Shared, event: ButtonEvent) -> Option<MouseButtons
     Some(buttons)
 }
 
-fn commit_button(shared: &mut Shared, buttons: MouseButtons, event: ButtonEvent) {
+fn commit_button(shared: &mut RedirectState, buttons: MouseButtons, event: ButtonEvent) {
     shared.buttons = buttons;
     shared.echo.expect_button(event.button, event.pressed);
     if event.pressed {
@@ -361,7 +361,7 @@ fn on_button(event: ButtonEvent) -> Decision {
     if !MOUSE_ENABLED.load(Ordering::Acquire) {
         return Decision::PassThrough;
     }
-    let Some(mut shared) = state() else {
+    let Some(mut shared) = lock_state() else {
         return Decision::PassThrough;
     };
     if !shared.mouse_enabled || shared.driver.is_none() {
@@ -389,8 +389,8 @@ mod tests {
     const KEY_B: u8 = 0x05;
     const LEFT_CTRL: u8 = 0xE0;
 
-    fn session() -> Shared {
-        Shared {
+    fn session() -> RedirectState {
+        RedirectState {
             driver: None,
             keyboard_enabled: true,
             mouse_enabled: true,
@@ -406,7 +406,7 @@ mod tests {
         Modifiers::empty()
     }
 
-    fn press(shared: &mut Shared, usage: u8, pressed: bool) -> KeyOutcome {
+    fn press(shared: &mut RedirectState, usage: u8, pressed: bool) -> KeyOutcome {
         let outcome = decide_key(shared, usage, pressed, nothing_held);
         if let KeyOutcome::Send(report) = outcome {
             commit_key(shared, report, usage, pressed);
@@ -414,11 +414,15 @@ mod tests {
         outcome
     }
 
-    fn echo_of(shared: &mut Shared, usage: u8, pressed: bool) -> KeyOutcome {
+    fn echo_of(shared: &mut RedirectState, usage: u8, pressed: bool) -> KeyOutcome {
         decide_key(shared, usage, pressed, nothing_held)
     }
 
-    fn click(shared: &mut Shared, button: MouseButtons, pressed: bool) -> Option<MouseButtons> {
+    fn click(
+        shared: &mut RedirectState,
+        button: MouseButtons,
+        pressed: bool,
+    ) -> Option<MouseButtons> {
         let event = ButtonEvent { button, pressed };
         let decided = decide_button(shared, event);
         if let Some(buttons) = decided {
@@ -626,7 +630,7 @@ mod tests {
         }
     }
 
-    fn hook_event(shared: &mut Shared, keyboard: &Keyboard, usage: u8, pressed: bool) {
+    fn hook_event(shared: &mut RedirectState, keyboard: &Keyboard, usage: u8, pressed: bool) {
         let live = keyboard.modifiers();
         let outcome = decide_key(shared, usage, pressed, |believed| believed & live);
         if let KeyOutcome::Send(report) = outcome {

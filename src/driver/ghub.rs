@@ -53,7 +53,7 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 /// Whether anything that would block the virtual devices is running: G HUB
 /// itself, or the `LampArray` service whose process holds the bus device open.
 pub fn blockers_running() -> bool {
-    process::any_wide(is_theirs_wide) || service::is_running(LAMP_SERVICE)
+    process::any_matching_name(is_ghub_process_wide) || service::is_running(LAMP_SERVICE)
 }
 
 /// The same question, over what was found rather than over the machine, so the
@@ -74,10 +74,10 @@ pub fn stop_blockers() -> bool {
 
     let lamp_stopped = service::stop_and_wait(LAMP_SERVICE);
 
-    for their_process in theirs() {
+    for pid in ghub_pids() {
         // The same question is asked again inside, of the handle rather than
         // the id: this list is a moment old, and ids are handed out again.
-        process::terminate_wide(their_process, is_theirs_wide);
+        process::terminate_matching_name(pid, is_ghub_process_wide);
     }
 
     lamp_stopped
@@ -132,7 +132,7 @@ impl Watchdog {
         let shared = Arc::clone(&state);
 
         let thread = spawn(move || {
-            while wait(&shared) {
+            while wait_next_check(&shared) {
                 action();
             }
         });
@@ -174,7 +174,7 @@ fn restore_lamp() {
 }
 
 /// Waits out one interval or returns immediately when the watchdog is asked to stop.
-fn wait(state: &WatchState) -> bool {
+fn wait_next_check(state: &WatchState) -> bool {
     let watching = state
         .watching
         .lock()
@@ -189,23 +189,23 @@ fn wait(state: &WatchState) -> bool {
     *watching
 }
 
-fn theirs() -> Vec<u32> {
-    process::ids_of_wide(is_theirs_wide)
+fn ghub_pids() -> Vec<u32> {
+    process::pids_matching_name(is_ghub_process_wide)
 }
 
 /// Windows file names are case insensitive, and the whole name has to match:
 /// something merely starting like theirs is somebody else's program.
-fn is_theirs_wide(name: &[u16]) -> bool {
+fn is_ghub_process_wide(name: &[u16]) -> bool {
     PROCESSES
         .iter()
-        .any(|their_name| eq_ascii_ignore_case_wide(name, their_name))
+        .any(|process_name| eq_ascii_ignore_case_wide(name, process_name))
 }
 
 #[cfg(test)]
-fn is_theirs(name: &str) -> bool {
+fn is_ghub_process(name: &str) -> bool {
     PROCESSES
         .iter()
-        .any(|their_name| name.eq_ignore_ascii_case(their_name))
+        .any(|process_name| name.eq_ignore_ascii_case(process_name))
 }
 #[cfg(test)]
 mod tests {
@@ -214,19 +214,19 @@ mod tests {
 
     #[test]
     fn every_part_of_g_hub_is_recognised_whatever_case_it_is_written_in() {
-        assert!(is_theirs("lghub_agent.exe"));
-        assert!(is_theirs("LGHUB_AGENT.EXE"));
-        assert!(is_theirs("LGHub_System_Tray.exe"));
+        assert!(is_ghub_process("lghub_agent.exe"));
+        assert!(is_ghub_process("LGHUB_AGENT.EXE"));
+        assert!(is_ghub_process("LGHub_System_Tray.exe"));
         let wide: Vec<u16> = "LGHub_System_Tray.exe".encode_utf16().collect();
-        assert!(is_theirs_wide(&wide));
+        assert!(is_ghub_process_wide(&wide));
     }
 
     #[test]
     fn a_program_that_only_looks_like_theirs_is_left_alone() {
-        assert!(!is_theirs("lghub_agent"));
-        assert!(!is_theirs("lghub_agent.exe.bak"));
-        assert!(!is_theirs("my_lghub_agent.exe"));
-        assert!(!is_theirs("notepad.exe"));
+        assert!(!is_ghub_process("lghub_agent"));
+        assert!(!is_ghub_process("lghub_agent.exe.bak"));
+        assert!(!is_ghub_process("my_lghub_agent.exe"));
+        assert!(!is_ghub_process("notepad.exe"));
     }
 
     /// The predicate the watchdog closes processes with must not accept the
@@ -241,13 +241,13 @@ mod tests {
             })
             .unwrap_or_default();
 
-        assert!(!is_theirs(&ours));
+        assert!(!is_ghub_process(&ours));
     }
 
     #[test]
     fn asking_which_of_their_processes_are_running_changes_nothing() {
         // Looking must never close anything.
-        assert_eq!(theirs().len(), theirs().len());
+        assert_eq!(ghub_pids().len(), ghub_pids().len());
     }
 
     /// The `LampArray` service alone blocks the virtual devices, even when no
@@ -271,7 +271,7 @@ mod tests {
             watching: Mutex::new(false),
             wake: Condvar::new(),
         };
-        assert!(!wait(&stopped));
+        assert!(!wait_next_check(&stopped));
     }
 
     /// A watchdog that arrived while the `LampArray` service was running starts

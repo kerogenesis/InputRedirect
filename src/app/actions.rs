@@ -74,7 +74,7 @@ impl App {
         } else {
             (Tone::Muted, MOUSE_OFF)
         };
-        self.screen.say(tone, message);
+        self.screen.set_status(tone, message);
     }
 
     pub(super) fn toggle_keyboard(&mut self) {
@@ -86,7 +86,7 @@ impl App {
         } else {
             (Tone::Muted, KEYBOARD_OFF)
         };
-        self.screen.say(tone, message);
+        self.screen.set_status(tone, message);
     }
 
     pub(super) fn stop_everything(&mut self) {
@@ -95,11 +95,11 @@ impl App {
         };
         let state = engine.snapshot();
         if !state.mouse_enabled && !state.keyboard_enabled {
-            self.screen.say(Tone::Muted, NOTHING_REDIRECTED);
+            self.screen.set_status(Tone::Muted, NOTHING_REDIRECTED);
             return;
         }
         engine.stop();
-        self.screen.say(Tone::Done, STOPPED);
+        self.screen.set_status(Tone::Done, STOPPED);
     }
 
     pub(super) fn recreate_devices(&mut self) {
@@ -115,20 +115,20 @@ impl App {
             None => (false, false),
         };
 
-        self.screen.begin_screen();
-        self.screen.report(Tone::Working, RECREATING);
+        self.screen.reset_screen();
+        self.screen.print_status(Tone::Working, RECREATING);
         let screen = &self.screen;
-        let result = driver.recreate_virtual_devices(&mut |step: Step| {
-            screen.report(Tone::Working, &step.to_string());
+        let result = driver.recreate_virtual_devices(|step: Step| {
+            screen.print_status(Tone::Working, &step.to_string());
         });
 
         match result {
             Ok(()) => self.devices_are_back(mouse_was, keyboard_was),
             Err(error) => {
                 let message = error.to_string();
-                self.screen.report(Tone::Failure, &message);
+                self.screen.print_status(Tone::Failure, &message);
                 self.wait_for_menu();
-                self.screen.say(Tone::Warning, message);
+                self.screen.set_status(Tone::Warning, message);
             }
         }
         ui::discard_pending_keys();
@@ -148,18 +148,18 @@ impl App {
         } else {
             DEVICES_BACK
         };
-        self.screen.say(Tone::Done, message);
+        self.screen.set_status(Tone::Done, message);
     }
 
     pub(super) fn remove_driver(&mut self) -> Option<Outcome> {
         if !self.confirm_removal() {
-            self.screen.say(Tone::Muted, NOTHING_REMOVED);
+            self.screen.set_status(Tone::Muted, NOTHING_REMOVED);
             ui::discard_pending_keys();
             return None;
         }
 
-        self.screen.begin_screen();
-        self.screen.report(Tone::Working, REMOVING);
+        self.screen.reset_screen();
+        self.screen.print_status(Tone::Working, REMOVING);
 
         if let Some(engine) = self.engine.take() {
             engine.release_driver();
@@ -168,8 +168,8 @@ impl App {
         let result = match self.driver.take() {
             Some(driver) => {
                 let Ok(driver) = Arc::try_unwrap(driver) else {
-                    self.screen.report(Tone::Failure, STILL_IN_USE);
-                    self.screen.note(START_AGAIN);
+                    self.screen.print_status(Tone::Failure, STILL_IN_USE);
+                    self.screen.print_hint(START_AGAIN);
                     self.wait_for_close();
                     return Some(Outcome::Finished);
                 };
@@ -185,85 +185,85 @@ impl App {
     }
 
     fn confirm_removal(&mut self) -> bool {
-        self.screen.begin_screen();
-        self.screen.report(Tone::Warning, ABOUT_TO_REMOVE);
-        self.screen.blank();
+        self.screen.reset_screen();
+        self.screen.print_status(Tone::Warning, ABOUT_TO_REMOVE);
+        self.screen.print_blank();
         for note in REMOVAL_NOTES {
-            self.screen.note(note);
+            self.screen.print_hint(note);
         }
-        self.screen.blank();
-        self.screen.ask(REMOVE_QUESTION, REMOVE_ANSWERS);
+        self.screen.print_blank();
+        self.screen.print_prompt(REMOVE_QUESTION, REMOVE_ANSWERS);
         ui::confirm()
     }
 
     fn removal_failed(&mut self, reason: &str) -> Outcome {
-        self.screen.report(Tone::Failure, reason);
-        self.screen.blank();
-        self.screen.note(TRY_AGAIN);
-        self.screen.blank();
-        self.screen.report(Tone::Warning, SESSION_ENDS);
+        self.screen.print_status(Tone::Failure, reason);
+        self.screen.print_blank();
+        self.screen.print_hint(TRY_AGAIN);
+        self.screen.print_blank();
+        self.screen.print_status(Tone::Warning, SESSION_ENDS);
         self.wait_for_close();
         Outcome::Finished
     }
 
     fn finish_removal(&mut self) -> Outcome {
         driver::mark_restart_pending();
-        self.screen.blank();
-        self.screen.report(Tone::Done, REMOVED);
-        self.screen.blank();
-        self.screen.report(Tone::Warning, RESTART_TO_FINISH);
-        self.screen.note(STILL_LOADED);
-        self.screen.blank();
+        self.screen.print_blank();
+        self.screen.print_status(Tone::Done, REMOVED);
+        self.screen.print_blank();
+        self.screen.print_status(Tone::Warning, RESTART_TO_FINISH);
+        self.screen.print_hint(STILL_LOADED);
+        self.screen.print_blank();
         self.offer_restart();
         self.wait_for_close();
         Outcome::RestartRequired
     }
 
     pub(super) fn offer_restart_from_last_session(&mut self) -> Outcome {
-        self.screen.begin_screen();
-        self.screen.report(Tone::Warning, PENDING_RESTART);
-        self.screen.blank();
+        self.screen.reset_screen();
+        self.screen.print_status(Tone::Warning, PENDING_RESTART);
+        self.screen.print_blank();
         for note in PENDING_NOTES {
-            self.screen.note(note);
+            self.screen.print_hint(note);
         }
-        self.screen.blank();
+        self.screen.print_blank();
         self.offer_restart();
         self.wait_for_close();
         Outcome::RestartRequired
     }
 
     fn offer_restart(&mut self) {
-        self.screen.ask(RESTART_QUESTION, RESTART_ANSWERS);
+        self.screen.print_prompt(RESTART_QUESTION, RESTART_ANSWERS);
         let yes = ui::confirm();
-        self.screen.blank();
+        self.screen.print_blank();
         if yes {
             self.start_restart();
             return;
         }
-        self.screen.report(Tone::Warning, NO_RESTART);
+        self.screen.print_status(Tone::Warning, NO_RESTART);
         for note in NO_RESTART_NOTES {
-            self.screen.note(note);
+            self.screen.print_hint(note);
         }
     }
 
     fn start_restart(&mut self) {
         if driver::request_restart() {
-            self.screen.report(Tone::Done, RESTARTING);
-            self.screen.note(CANCEL_RESTART);
+            self.screen.print_status(Tone::Done, RESTARTING);
+            self.screen.print_hint(CANCEL_RESTART);
         } else {
-            self.screen.report(Tone::Warning, RESTART_FAILED);
+            self.screen.print_status(Tone::Warning, RESTART_FAILED);
         }
     }
 
     fn wait_for_close(&self) {
-        self.screen.blank();
-        self.screen.note(PRESS_ANY_KEY);
+        self.screen.print_blank();
+        self.screen.print_hint(PRESS_ANY_KEY);
         ui::wait_for_any_key();
     }
 
     fn wait_for_menu(&self) {
-        self.screen.blank();
-        self.screen.note(PRESS_ANY_KEY_TO_RETURN);
+        self.screen.print_blank();
+        self.screen.print_hint(PRESS_ANY_KEY_TO_RETURN);
         ui::wait_for_any_key();
     }
 }

@@ -60,7 +60,7 @@ fn give_up(error: &Error) -> ExitCode {
         }
     };
 
-    ui::wait_before_the_window_closes();
+    ui::wait_if_console_owned();
 
     ExitCode::from(code)
 }

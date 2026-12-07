@@ -27,7 +27,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 pub use self::device::RepeatError;
-use self::device::{Devices, VirtualDeviceId};
+use self::device::{CoreConnection, VirtualDeviceId};
 pub use self::ioctl::IoctlError;
 use crate::error::{Error, Result};
 use crate::hid::{KeyboardReport, MouseReport};
@@ -83,16 +83,6 @@ impl fmt::Display for Step {
     }
 }
 
-pub trait Report {
-    fn step(&mut self, step: Step);
-}
-
-impl<F: FnMut(Step)> Report for F {
-    fn step(&mut self, step: Step) {
-        self(step);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub connected: bool,
@@ -107,22 +97,22 @@ struct PluggedDevices {
 }
 
 pub struct Driver {
-    devices: Mutex<Devices>,
+    devices: Mutex<CoreConnection>,
     plugged: Mutex<PluggedDevices>,
     payload: ExtractedDrivers,
     _watchdog: ghub::Watchdog,
 }
 
 impl Driver {
-    pub fn connect(report: &mut dyn Report) -> Result<Self> {
+    pub fn connect(mut on_step: impl FnMut(Step)) -> Result<Self> {
         if !is_elevated() {
             return Err(Error::NotElevated);
         }
-        report.step(Step::PreparingFiles);
+        on_step(Step::PreparingFiles);
         let payload = ExtractedDrivers::unpack()?;
 
         if ghub::blockers_running() {
-            report.step(Step::ClosingLogitechSoftware);
+            on_step(Step::ClosingLogitechSoftware);
         }
         let watchdog = ghub::Watchdog::start()?;
 
@@ -131,49 +121,49 @@ impl Driver {
         if service::driver_installed() {
             match version::mismatch(payload.directory()) {
                 None => {
-                    report.step(Step::DriverReady);
+                    on_step(Step::DriverReady);
                     install::sanitize_root_devices(payload.directory())?;
                 }
                 Some(mismatch) => {
-                    report.step(Step::ReplacingDriver(mismatch));
+                    on_step(Step::ReplacingDriver(mismatch));
                     install::replace(payload.directory())?;
-                    report.step(Step::DriverReady);
+                    on_step(Step::DriverReady);
                 }
             }
         } else {
-            report.step(Step::InstallingDriver);
+            on_step(Step::InstallingDriver);
             install::install(payload.directory())?;
-            report.step(Step::DriverReady);
+            on_step(Step::DriverReady);
         }
 
         service::start_all();
         reboot::clear_restart_pending();
 
         if install::remove_leftover_devices() > 0 {
-            report.step(Step::CleaningPreviousSession);
+            on_step(Step::CleaningPreviousSession);
             wait_for_empty_bus();
         }
 
         let devices = open_within_timeout()?;
-        report.step(Step::Connected);
+        on_step(Step::Connected);
         let driver = Self {
             devices: Mutex::new(devices),
             plugged: Mutex::new(PluggedDevices::default()),
             payload,
             _watchdog: watchdog,
         };
-        driver.create_virtual_devices(report)?;
+        driver.create_virtual_devices(&mut on_step)?;
         Ok(driver)
     }
 
-    pub fn recreate_virtual_devices(&self, report: &mut dyn Report) -> Result<()> {
+    pub fn recreate_virtual_devices(&self, mut on_step: impl FnMut(Step)) -> Result<()> {
         let refused = self.unplug_virtual_devices();
         if refused.is_empty() && wait_for_empty_bus() {
             sleep(Duration::from_millis(200));
-            return self.create_virtual_devices(report);
+            return self.create_virtual_devices(&mut on_step);
         }
 
-        report.step(Step::RebuildingBus);
+        on_step(Step::RebuildingBus);
         install::remove_leftover_devices();
         self.rebuild_bus()?;
         if !wait_for_empty_bus() {
@@ -183,9 +173,8 @@ impl Driver {
             )));
         }
         sleep(Duration::from_millis(200));
-        self.create_virtual_devices(report)
+        self.create_virtual_devices(&mut on_step)
     }
-
     fn rebuild_bus(&self) -> Result<()> {
         self.connection().close();
         install::remove_leftover_devices();
@@ -211,62 +200,62 @@ impl Driver {
         Ok(())
     }
 
-    fn create_virtual_devices(&self, report: &mut dyn Report) -> Result<()> {
-        report.step(Step::CreatingVirtualDevices);
-        if self.plug_both_devices(report).is_ok() {
+    fn create_virtual_devices(&self, on_step: &mut impl FnMut(Step)) -> Result<()> {
+        on_step(Step::CreatingVirtualDevices);
+        if self.plug_both_devices(on_step).is_ok() {
             return Ok(());
         }
 
         self.unplug_virtual_devices();
-        report.step(Step::RebuildingBus);
+        on_step(Step::RebuildingBus);
         self.rebuild_bus()?;
         wait_for_empty_bus();
         sleep(Duration::from_millis(200));
 
-        self.plug_both_devices(report)
+        self.plug_both_devices(on_step)
     }
 
-    fn plug_both_devices(&self, report: &mut dyn Report) -> Result<()> {
+    fn plug_both_devices(&self, on_step: &mut impl FnMut(Step)) -> Result<()> {
         self.plug_keyboard()?;
-        report.step(Step::KeyboardReady);
+        on_step(Step::KeyboardReady);
         sleep(Duration::from_millis(100));
 
         if let Err(error) = self.plug_mouse() {
             self.unplug_virtual_devices();
             return Err(error);
         }
-        report.step(Step::MouseReady);
+        on_step(Step::MouseReady);
         Ok(())
     }
 
     fn plug_keyboard(&self) -> Result<()> {
-        let id = self.plug_unless_leaving(Devices::plug_keyboard)?;
+        let id = self.plug_if_active(CoreConnection::plug_keyboard)?;
         self.plugged_devices().keyboard = Some(id);
         Ok(())
     }
 
     fn plug_mouse(&self) -> Result<()> {
-        let id = self.plug_unless_leaving(Devices::plug_mouse)?;
+        let id = self.plug_if_active(CoreConnection::plug_mouse)?;
         self.plugged_devices().mouse = Some(id);
         Ok(())
     }
 
-    fn plug_unless_leaving(
+    fn plug_if_active(
         &self,
-        plug: impl Fn(&Devices) -> Result<VirtualDeviceId>,
+        plug: impl Fn(&CoreConnection) -> Result<VirtualDeviceId>,
     ) -> Result<VirtualDeviceId> {
         if is_shutting_down() {
-            return Err(leaving());
+            return Err(shutdown_error());
         }
         let id = keep_trying(|| plug(&self.connection()))?;
         if is_shutting_down() {
             let _ = self.connection().unplug(id);
-            return Err(leaving());
+            return Err(shutdown_error());
         }
         Ok(id)
     }
 
-    fn unplug_virtual_devices(&self) -> Refused {
+    fn unplug_virtual_devices(&self) -> UnplugFailures {
         let mut names = Vec::new();
         let mut plugged = self.plugged_devices();
 
@@ -296,18 +285,18 @@ impl Driver {
             }
         }
 
-        Refused { names }
+        UnplugFailures { names }
     }
 
     fn plugged_devices(&self) -> MutexGuard<'_, PluggedDevices> {
         self.plugged.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn connection(&self) -> MutexGuard<'_, Devices> {
+    fn connection(&self) -> MutexGuard<'_, CoreConnection> {
         self.devices.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn connection_now(&self) -> std::result::Result<MutexGuard<'_, Devices>, IoctlError> {
+    fn connection_now(&self) -> std::result::Result<MutexGuard<'_, CoreConnection>, IoctlError> {
         match self.devices.try_lock() {
             Ok(devices) => Ok(devices),
             Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
@@ -383,17 +372,17 @@ impl Drop for Driver {
     }
 }
 
-struct Refused {
+struct UnplugFailures {
     names: Vec<&'static str>,
 }
 
-impl Refused {
+impl UnplugFailures {
     fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
 }
 
-impl fmt::Display for Refused {
+impl fmt::Display for UnplugFailures {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.names.as_slice() {
             [] => formatter.write_str("devices"),
@@ -416,10 +405,10 @@ fn wait_for_empty_bus() -> bool {
     }
 }
 
-fn open_within_timeout() -> Result<Devices> {
+fn open_within_timeout() -> Result<CoreConnection> {
     let deadline = Instant::now() + REOPEN_TIMEOUT;
     loop {
-        match Devices::open() {
+        match CoreConnection::open() {
             Ok(devices) => return Ok(devices),
             Err(error) if Instant::now() >= deadline => return Err(error),
             Err(_) => sleep(REMOVAL_POLL),
@@ -451,7 +440,7 @@ fn is_shutting_down() -> bool {
     SHUTTING_DOWN.load(Ordering::SeqCst)
 }
 
-fn leaving() -> Error {
+fn shutdown_error() -> Error {
     Error::Device("the program is closing".to_owned())
 }
 

@@ -241,7 +241,7 @@ const SWALLOWED: LRESULT = LRESULT(1);
 /// Unwinding out of an `extern "system"` function aborts the process, and an
 /// abort skips every destructor - which is precisely how a key ends up held
 /// down forever. Letting the event through is always the safe answer.
-fn decided_safely(decide: impl FnOnce() -> Decision) -> Decision {
+fn catch_hook_panic(decide: impl FnOnce() -> Decision) -> Decision {
     catch_unwind(AssertUnwindSafe(decide)).unwrap_or(Decision::PassThrough)
 }
 
@@ -262,7 +262,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, event: WPARAM, data: LPARAM) 
         pressed: message == WM_KEYDOWN || message == WM_SYSKEYDOWN,
     };
 
-    if decided_safely(|| on_key(key)) == Decision::Swallow {
+    if catch_hook_panic(|| on_key(key)) == Decision::Swallow {
         return SWALLOWED;
     }
 
@@ -280,8 +280,8 @@ unsafe extern "system" fn mouse_hook(code: i32, event: WPARAM, data: LPARAM) -> 
     // SAFETY: for code >= 0 Windows guarantees lparam points at a MSLLHOOKSTRUCT.
     let info = unsafe { &*(data.0 as *const MSLLHOOKSTRUCT) };
 
-    if let Some(button) = button_of(event.0 as u32, info.mouseData)
-        && decided_safely(|| on_button(button)) == Decision::Swallow
+    if let Some(button) = parse_button_event(event.0 as u32, info.mouseData)
+        && catch_hook_panic(|| on_button(button)) == Decision::Swallow
     {
         return SWALLOWED;
     }
@@ -292,7 +292,7 @@ unsafe extern "system" fn mouse_hook(code: i32, event: WPARAM, data: LPARAM) -> 
 
 /// Pointer movement and wheel messages are deliberately not translated: they
 /// already work, and repeating them would only add lag.
-fn button_of(message: u32, extra: u32) -> Option<ButtonEvent> {
+fn parse_button_event(message: u32, extra: u32) -> Option<ButtonEvent> {
     let (button, pressed) = match message {
         WM_LBUTTONDOWN => (MouseButtons::LEFT, true),
         WM_LBUTTONUP => (MouseButtons::LEFT, false),
@@ -330,14 +330,17 @@ mod tests {
         ];
 
         for (message, button, pressed) in cases {
-            assert_eq!(button_of(message, 0), Some(ButtonEvent { button, pressed }));
+            assert_eq!(
+                parse_button_event(message, 0),
+                Some(ButtonEvent { button, pressed })
+            );
         }
     }
 
     #[test]
     fn the_two_side_buttons_are_told_apart_by_the_extra_word() {
-        let back = button_of(WM_XBUTTONDOWN, u32::from(XBUTTON1) << 16);
-        let forward = button_of(WM_XBUTTONDOWN, 2 << 16);
+        let back = parse_button_event(WM_XBUTTONDOWN, u32::from(XBUTTON1) << 16);
+        let forward = parse_button_event(WM_XBUTTONDOWN, 2 << 16);
 
         assert_eq!(back.unwrap().button, MouseButtons::BACK);
         assert_eq!(forward.unwrap().button, MouseButtons::FORWARD);
@@ -345,20 +348,20 @@ mod tests {
 
     #[test]
     fn movement_and_wheel_are_not_treated_as_buttons() {
-        assert_eq!(button_of(0x0200, 0), None); // WM_MOUSEMOVE
-        assert_eq!(button_of(0x020A, 0), None); // WM_MOUSEWHEEL
+        assert_eq!(parse_button_event(0x0200, 0), None); // WM_MOUSEMOVE
+        assert_eq!(parse_button_event(0x020A, 0), None); // WM_MOUSEWHEEL
     }
 
     #[test]
     fn a_callback_that_panics_lets_the_event_through() {
-        let decision = decided_safely(|| panic!("a bug in the decision"));
+        let decision = catch_hook_panic(|| panic!("a bug in the decision"));
 
         assert_eq!(decision, Decision::PassThrough);
     }
 
     #[test]
     fn a_callback_that_works_keeps_its_answer() {
-        assert_eq!(decided_safely(|| Decision::Swallow), Decision::Swallow);
+        assert_eq!(catch_hook_panic(|| Decision::Swallow), Decision::Swallow);
     }
 
     /// Believing nothing is held is the common case, and it must not reach

@@ -46,12 +46,13 @@ impl Screen {
     }
 
     /// Replaces the line under the menu. There is only ever one.
-    pub fn say(&mut self, tone: Tone, message: impl Into<Cow<'static, str>>) {
+    pub fn set_status(&mut self, tone: Tone, message: impl Into<Cow<'static, str>>) {
         self.message = Some((tone, message.into()));
         self.last_dashboard.set(None);
     }
+
     /// The title block. Every full-screen step starts with it.
-    pub fn banner(&self) {
+    pub fn print_banner(&self) {
         self.forget_what_is_shown();
         console::write_text(theme::BLANK);
         console::write_text(&theme::title(theme::TITLE));
@@ -61,30 +62,30 @@ impl Screen {
 
     /// Clears the window and puts the banner back at the top, ready for a step
     /// that takes over the screen for a moment.
-    pub fn begin_screen(&self) {
+    pub fn reset_screen(&self) {
         console::show_cursor(false);
         console::write_frame(theme::ERASE_BELOW);
-        self.banner();
+        self.print_banner();
     }
 
     /// A line that scrolls past, used while something is being set up.
-    pub fn report(&self, tone: Tone, message: &str) {
+    pub fn print_status(&self, tone: Tone, message: &str) {
         self.forget_what_is_shown();
         console::write_text(&theme::line(tone, message));
     }
 
-    pub fn note(&self, text: &str) {
+    pub fn print_hint(&self, text: &str) {
         self.forget_what_is_shown();
         console::write_text(&theme::hint(text));
     }
 
-    pub fn blank(&self) {
+    pub fn print_blank(&self) {
         self.forget_what_is_shown();
         console::write_text(theme::BLANK);
     }
 
     /// Asks a question and leaves the cursor after it.
-    pub fn ask(&self, question: &str, answers: &str) {
+    pub fn print_prompt(&self, question: &str, answers: &str) {
         self.forget_what_is_shown();
         console::write_text(&theme::question(question, answers));
         console::show_cursor(true);
@@ -345,8 +346,8 @@ mod tests {
     fn the_message_is_replaced_rather_than_piled_up() {
         let mut screen = Screen::new();
 
-        screen.say(Tone::Done, "first");
-        screen.say(Tone::Warning, "second");
+        screen.set_status(Tone::Done, "first");
+        screen.set_status(Tone::Warning, "second");
         let frame = screen.frame(running());
 
         assert!(!frame.contains("first"));
@@ -358,7 +359,7 @@ mod tests {
         let quiet = Screen::new().frame(running());
 
         let mut screen = Screen::new();
-        screen.say(Tone::Done, "something happened");
+        screen.set_status(Tone::Done, "something happened");
         let spoken = screen.frame(running());
 
         // The only difference is the one line above the prompt.
@@ -405,7 +406,7 @@ mod tests {
         screen.sync_frame(running(), |_| draws += 1);
         assert_eq!(draws, 1);
 
-        screen.say(Tone::Done, "updated");
+        screen.set_status(Tone::Done, "updated");
         screen.sync_frame(running(), |_| draws += 1);
         assert_eq!(draws, 2);
 
