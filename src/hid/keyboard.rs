@@ -19,25 +19,26 @@ bitflags! {
     }
 }
 
-/// The set of keys the virtual keyboard currently reports as held.
+/// The set of keys and redirected modifiers the virtual keyboard currently reports as held.
 ///
-/// No modifiers: a modifier is never redirected, it stays with the physical
-/// keyboard, so the modifier byte of the report is always zero. Sending our own
-/// would mean holding a modifier Windows already believes is held.
+/// Only `Ctrl` is ever written to the modifier byte; `Shift`, `Alt`, and `Win` stay on
+/// the physical keyboard so system shortcuts and `Alt` combos are not split across devices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyboardReport {
+    modifiers: Modifiers,
     keys: [u8; MAX_PRESSED_KEYS],
 }
 
 impl KeyboardReport {
     pub const EMPTY: Self = Self {
+        modifiers: Modifiers::empty(),
         keys: [0; MAX_PRESSED_KEYS],
     };
 
-    /// Returns `false` when all six slots are taken.
+    /// Returns `false` when all six slots are taken or `usage` is zero/a modifier.
     pub fn press(&mut self, usage: u8) -> bool {
-        // Zero is how an empty slot is spelled, so it can never be a key.
-        if usage == 0 {
+        // Zero is how an empty slot is spelled, and modifiers belong in byte 0.
+        if usage == 0 || super::modifier_of(usage).is_some() {
             return false;
         }
 
@@ -72,14 +73,28 @@ impl KeyboardReport {
         usage != 0 && self.keys.contains(&usage)
     }
 
+    pub fn press_modifier(&mut self, modifier: Modifiers) {
+        self.modifiers.insert(modifier);
+    }
+
+    pub fn release_modifier(&mut self, modifier: Modifiers) {
+        self.modifiers.remove(modifier);
+    }
+
+    #[must_use]
+    pub fn holds_modifier(self, modifier: Modifiers) -> bool {
+        self.modifiers.contains(modifier)
+    }
+
     pub fn clear(&mut self) {
         *self = Self::EMPTY;
     }
 
-    /// Byte 0 is the modifier bitmap and byte 1 is reserved; both stay zero.
+    /// Byte 0 is the modifier bitmap and byte 1 is reserved (`0x00`).
     #[must_use]
     pub fn to_bytes(self) -> [u8; KEYBOARD_REPORT_LEN] {
         let mut bytes = [0u8; KEYBOARD_REPORT_LEN];
+        bytes[0] = self.modifiers.bits();
         bytes[2..].copy_from_slice(&self.keys);
         bytes
     }
@@ -102,15 +117,40 @@ mod tests {
         assert_eq!(report.to_bytes(), [0x00, 0x00, 0x04, 0, 0, 0, 0, 0]);
     }
 
-    /// The virtual keyboard must never claim a modifier of its own: the real
-    /// one is already holding it, and Windows would see it twice.
     #[test]
-    fn no_report_ever_claims_a_modifier() {
+    fn plain_press_never_claims_a_modifier() {
         let mut report = KeyboardReport::EMPTY;
         for usage in [0x04, 0xE0, 0xE1, 0xE5] {
             report.press(usage);
             assert_eq!(report.to_bytes()[0], 0x00);
         }
+    }
+
+    #[test]
+    fn modifier_bits_land_in_byte_zero_without_using_a_key_slot() {
+        let mut report = KeyboardReport::EMPTY;
+        report.press_modifier(Modifiers::LEFT_CTRL);
+        for usage in 0x04..0x0A {
+            assert!(report.press(usage));
+        }
+        assert!(report.holds_modifier(Modifiers::LEFT_CTRL));
+        assert_eq!(
+            report.to_bytes(),
+            [
+                Modifiers::LEFT_CTRL.bits(),
+                0x00,
+                0x04,
+                0x05,
+                0x06,
+                0x07,
+                0x08,
+                0x09
+            ]
+        );
+
+        report.release_modifier(Modifiers::LEFT_CTRL);
+        assert!(!report.holds_modifier(Modifiers::LEFT_CTRL));
+        assert_eq!(report.to_bytes()[0], 0x00);
     }
 
     #[test]
@@ -169,8 +209,9 @@ mod tests {
     }
 
     #[test]
-    fn clearing_empties_every_slot() {
+    fn clearing_empties_every_slot_and_modifier() {
         let mut report = KeyboardReport::EMPTY;
+        report.press_modifier(Modifiers::LEFT_CTRL);
         assert!(report.press(0x04));
         assert!(report.press(0x05));
         report.clear();

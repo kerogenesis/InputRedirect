@@ -240,7 +240,7 @@ fn write_menu(out: &mut String, dashboard: Dashboard) {
 const NOTES: [&str; 4] = [
     "1 and 2 switch their own redirect on and off.",
     "Pointer movement and the wheel are never touched, only the buttons.",
-    "Combinations with Shift, Ctrl, Alt or Win are left to the real keyboard.",
+    "Combinations with Shift, Alt or Win are left to the real keyboard.",
     "Closing this window switches everything back to normal.",
 ];
 

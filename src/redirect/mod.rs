@@ -223,8 +223,16 @@ pub fn emergency_stop() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyOutcome {
     Pass,
+    Swallow,
     Repeat(KeyboardReport),
     Send(KeyboardReport),
+}
+
+fn ctrl_modifier(usage: u8) -> Option<Modifiers> {
+    match modifier_of(usage)? {
+        modifier @ (Modifiers::LEFT_CTRL | Modifiers::RIGHT_CTRL) => Some(modifier),
+        _ => None,
+    }
 }
 
 fn decide_key(
@@ -238,6 +246,27 @@ fn decide_key(
     }
 
     shared.combo.note(usage, pressed);
+
+    if let Some(ctrl) = ctrl_modifier(usage) {
+        let mut report = shared.keyboard;
+        if pressed {
+            // Swallow physical auto-repeat while Ctrl is already held so we never pulse
+            // Ctrl off and back on while the user holds it for a shortcut.
+            if report.holds_modifier(ctrl) {
+                return KeyOutcome::Swallow;
+            }
+            if shared.combo.press_belongs_to_shortcut(still_held) {
+                return KeyOutcome::Pass;
+            }
+            report.press_modifier(ctrl);
+            return KeyOutcome::Send(report);
+        }
+        if report.holds_modifier(ctrl) {
+            report.release_modifier(ctrl);
+            return KeyOutcome::Send(report);
+        }
+        return KeyOutcome::Pass;
+    }
 
     if modifier_of(usage).is_some() {
         return KeyOutcome::Pass;
@@ -311,6 +340,7 @@ fn on_key(event: KeyEvent) -> Decision {
 
     match decide_key(&mut shared, usage, event.pressed, hook::still_held) {
         KeyOutcome::Pass => Decision::PassThrough,
+        KeyOutcome::Swallow => Decision::Swallow,
         KeyOutcome::Repeat(report) => {
             let mut release_report = report;
             release_report.release(usage);
@@ -388,6 +418,9 @@ mod tests {
     const KEY_A: u8 = 0x04;
     const KEY_B: u8 = 0x05;
     const LEFT_CTRL: u8 = 0xE0;
+    const RIGHT_CTRL: u8 = 0xE4;
+    const LEFT_ALT: u8 = 0xE2;
+    const KEY_F1: u8 = 0x3A;
 
     fn session() -> RedirectState {
         RedirectState {
@@ -453,17 +486,17 @@ mod tests {
     }
 
     #[test]
-    fn a_key_held_while_a_modifier_is_tapped_is_still_released_on_the_device() {
+    fn a_key_held_while_a_passthrough_modifier_is_tapped_is_still_released_on_the_device() {
         let mut shared = session();
         press(&mut shared, KEY_A, true);
         echo_of(&mut shared, KEY_A, true);
-        press(&mut shared, LEFT_CTRL, true);
+        press(&mut shared, LEFT_ALT, true);
         assert_eq!(
-            decide_key(&mut shared, KEY_A, true, |_| Modifiers::LEFT_CTRL),
+            decide_key(&mut shared, KEY_A, true, |_| Modifiers::LEFT_ALT),
             KeyOutcome::Pass,
-            "a repeat under a modifier belongs to the shortcut"
+            "a repeat under a pass-through modifier belongs to the shortcut"
         );
-        press(&mut shared, LEFT_CTRL, false);
+        press(&mut shared, LEFT_ALT, false);
         let KeyOutcome::Send(up) = press(&mut shared, KEY_A, false) else {
             panic!("the release must reach the virtual keyboard, or the key stays down");
         };
@@ -488,9 +521,72 @@ mod tests {
     }
 
     #[test]
-    fn modifiers_are_always_left_to_windows() {
-        assert_eq!(press(&mut session(), LEFT_CTRL, true), KeyOutcome::Pass);
-        assert_eq!(press(&mut session(), LEFT_CTRL, false), KeyOutcome::Pass);
+    fn non_ctrl_modifiers_are_always_left_to_windows() {
+        assert_eq!(press(&mut session(), LEFT_ALT, true), KeyOutcome::Pass);
+        assert_eq!(press(&mut session(), LEFT_ALT, false), KeyOutcome::Pass);
+    }
+
+    #[test]
+    fn ctrl_with_a_key_is_redirected_in_the_modifier_byte() {
+        let mut shared = session();
+
+        let KeyOutcome::Send(ctrl_down) = press(&mut shared, LEFT_CTRL, true) else {
+            panic!("Ctrl press should be sent");
+        };
+        assert_eq!(ctrl_down.to_bytes()[0], Modifiers::LEFT_CTRL.bits());
+        assert_eq!(echo_of(&mut shared, LEFT_CTRL, true), KeyOutcome::Pass);
+
+        let KeyOutcome::Send(combo_down) = press(&mut shared, KEY_F1, true) else {
+            panic!("F1 under Ctrl should be sent");
+        };
+        assert_eq!(combo_down.to_bytes()[0], Modifiers::LEFT_CTRL.bits());
+        assert_eq!(combo_down.to_bytes()[2], KEY_F1);
+        assert_eq!(echo_of(&mut shared, KEY_F1, true), KeyOutcome::Pass);
+
+        let KeyOutcome::Send(key_up) = press(&mut shared, KEY_F1, false) else {
+            panic!("F1 release should be sent");
+        };
+        assert_eq!(key_up.to_bytes()[0], Modifiers::LEFT_CTRL.bits());
+        assert!(!key_up.holds(KEY_F1));
+
+        let KeyOutcome::Send(ctrl_up) = press(&mut shared, LEFT_CTRL, false) else {
+            panic!("Ctrl release should be sent");
+        };
+        assert_eq!(ctrl_up, KeyboardReport::EMPTY);
+    }
+
+    #[test]
+    fn holding_ctrl_swallows_repeats_without_pulsing_the_modifier() {
+        let mut shared = session();
+        assert!(matches!(
+            press(&mut shared, LEFT_CTRL, true),
+            KeyOutcome::Send(_)
+        ));
+        assert_eq!(echo_of(&mut shared, LEFT_CTRL, true), KeyOutcome::Pass);
+        assert_eq!(press(&mut shared, LEFT_CTRL, true), KeyOutcome::Swallow);
+    }
+
+    #[test]
+    fn ctrl_under_a_passthrough_modifier_passes_through_and_still_releases_if_held() {
+        let mut shared = session();
+        press(&mut shared, LEFT_ALT, true);
+        assert_eq!(
+            decide_key(&mut shared, LEFT_CTRL, true, |_| Modifiers::LEFT_ALT),
+            KeyOutcome::Pass
+        );
+        assert_eq!(press(&mut shared, LEFT_CTRL, false), KeyOutcome::Pass);
+        press(&mut shared, LEFT_ALT, false);
+
+        assert!(matches!(
+            press(&mut shared, RIGHT_CTRL, true),
+            KeyOutcome::Send(_)
+        ));
+        assert_eq!(echo_of(&mut shared, RIGHT_CTRL, true), KeyOutcome::Pass);
+        press(&mut shared, LEFT_ALT, true);
+        let KeyOutcome::Send(released) = press(&mut shared, RIGHT_CTRL, false) else {
+            panic!("held virtual Ctrl must still release even while Alt is down");
+        };
+        assert!(!released.holds_modifier(Modifiers::RIGHT_CTRL));
     }
 
     #[test]
@@ -676,6 +772,22 @@ mod tests {
                         "seed {seed}: the device holds {held:#04X} and the user does not"
                     );
                 }
+                assert!(
+                    !shared.keyboard.holds_modifier(Modifiers::LEFT_CTRL)
+                        || keyboard.held[usize::from(LEFT_CTRL)],
+                    "seed {seed}: left ctrl stayed held on the virtual keyboard"
+                );
+                assert!(
+                    !shared.keyboard.holds_modifier(Modifiers::RIGHT_CTRL)
+                        || keyboard.held[usize::from(RIGHT_CTRL)],
+                    "seed {seed}: right ctrl stayed held on the virtual keyboard"
+                );
+                assert!(
+                    !shared.keyboard.holds_modifier(
+                        Modifiers::all() ^ (Modifiers::LEFT_CTRL | Modifiers::RIGHT_CTRL)
+                    ),
+                    "seed {seed}: a non-ctrl modifier leaked into the virtual keyboard"
+                );
             }
             let down: Vec<u8> = keyboard.keys_down().collect();
             for usage in down.iter().copied().filter(|u| modifier_of(*u).is_some()) {

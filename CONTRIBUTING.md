@@ -56,13 +56,14 @@ The shortest path into the codebase is to follow a single key press through it.
    so a report we send arrives back at our own hook a moment later.
    `src/redirect/echo.rs` recognises it and passes it on untouched - without
    that, the first keystroke would go round for ever.
-4. **Modifiers stay on the physical path.** `src/redirect/combo.rs` tracks held
-   modifiers so any shortcut (including the modified key itself) passes through
-   to Windows on the physical keyboard instead of splitting across devices or
-   getting stuck across secure desktop switches.
+4. **Only `Ctrl` is redirected among modifiers.** `src/redirect/combo.rs` tracks
+   `Shift`, `Alt`, and `Win` so shortcuts using them pass through to Windows on
+   the physical keyboard instead of splitting across devices. `Ctrl` is written
+   into report byte 0 so `Ctrl+<key>` hotkeys reach games and remote apps via
+   the virtual device.
 5. **The report is built.** `src/hid/` turns the event into the bytes a device
    sends: `scancode.rs` maps the key to its HID usage, `keyboard.rs` fills the
-   eight-byte report with a zeroed modifier byte and six key slots, `mouse.rs`
+   eight-byte report with byte 0 (`Ctrl` bits) and six key slots, `mouse.rs`
    the five-byte one. Nothing here knows about Windows, so it is fully covered by
    tests and the easiest place to start reading.
 6. **The driver sends it.** `src/driver/ioctl.rs` holds the request layout,
