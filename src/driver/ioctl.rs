@@ -5,7 +5,7 @@
 //! offset here would be answered by the kernel with an unhelpful invalid
 //! parameter and nothing else.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::mem::{offset_of, size_of};
 
 use bytemuck::{Pod, Zeroable};
@@ -83,8 +83,10 @@ impl UnplugRequest {
     }
 
     #[must_use]
-    pub fn as_bytes(&self) -> Vec<u8> {
-        bytemuck::bytes_of(self).to_vec()
+    pub fn as_bytes(self) -> [u8; size_of::<Self>()] {
+        let mut bytes = [0u8; size_of::<Self>()];
+        bytes.copy_from_slice(bytemuck::bytes_of(&self));
+        bytes
     }
 }
 
@@ -125,29 +127,35 @@ impl DeviceKind {
     }
 }
 
+struct Utf16Writer<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+}
+
+impl fmt::Write for Utf16Writer<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for unit in text.encode_utf16() {
+            let [lo, hi] = unit.to_le_bytes();
+            *self.buf.get_mut(self.pos).ok_or(fmt::Error)? = lo;
+            *self.buf.get_mut(self.pos + 1).ok_or(fmt::Error)? = hi;
+            self.pos += 2;
+        }
+        Ok(())
+    }
+}
+
 /// Builds the full plug payload: the header followed by the report descriptor.
 #[must_use]
 pub fn plug_payload(kind: DeviceKind) -> Vec<u8> {
     let product_id = kind.product_id();
     let descriptor = kind.report_descriptor();
 
-    // The driver matches on this hardware id when it creates the child device.
-    // Its length is the one HARDWARE_ID_TEMPLATE stands for.
-    let hardware_id: Vec<u16> = format!("LGHUBDevice\\VID_{VENDOR_ID:04X}&PID_{product_id:04X}")
-        .encode_utf16()
-        .collect();
-    let hardware_id_bytes: Vec<u8> = hardware_id
-        .iter()
-        .flat_map(|unit| unit.to_le_bytes())
-        .collect();
-    debug_assert_eq!(hardware_id_bytes.len() + 4, HARDWARE_ID_SIZE);
-
     let mut header = PlugRequest {
         magic: 0xB7,
         flag: 1,
         // Two trailing zero units: the driver reads the field as a
         // double null terminated string.
-        hardware_id_size: (hardware_id_bytes.len() + 4) as u32,
+        hardware_id_size: HARDWARE_ID_SIZE as u32,
         vendor_id: VENDOR_ID,
         product_id,
         device_kind: kind.code(),
@@ -155,9 +163,18 @@ pub fn plug_payload(kind: DeviceKind) -> Vec<u8> {
         report_descriptor_size: descriptor.len() as u32,
         ..PlugRequest::zeroed()
     };
-    header.hardware_id[..hardware_id_bytes.len()].copy_from_slice(&hardware_id_bytes);
+    let mut writer = Utf16Writer {
+        buf: &mut header.hardware_id,
+        pos: 0,
+    };
+    let _ = write!(
+        writer,
+        "LGHUBDevice\\VID_{VENDOR_ID:04X}&PID_{product_id:04X}"
+    );
+    debug_assert_eq!(writer.pos + 4, HARDWARE_ID_SIZE);
 
-    let mut payload = bytemuck::bytes_of(&header).to_vec();
+    let mut payload = Vec::with_capacity(size_of::<PlugRequest>() + descriptor.len());
+    payload.extend_from_slice(bytemuck::bytes_of(&header));
     payload.extend_from_slice(descriptor);
     payload
 }

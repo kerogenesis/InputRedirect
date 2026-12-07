@@ -12,8 +12,8 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DICD_GENERATE_ID, DIF_REGISTERDEVICE, DIGCF_ALLCLASSES, DIGCF_PRESENT, HDEVINFO,
     INSTALLFLAG_FORCE, SP_DEVINFO_DATA, SPDRP_HARDWAREID, SetupDiCallClassInstaller,
     SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW, SetupDiEnumDeviceInfo,
-    SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW,
-    SetupDiRemoveDevice, SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
+    SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiRemoveDevice,
+    SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
 };
 use windows::core::PCWSTR;
 
@@ -126,16 +126,23 @@ fn wait_for_driver() -> bool {
 }
 
 pub fn sanitize_root_devices(drivers: &Path) -> Result<()> {
-    let roots = find_devices(ROOT_HARDWARE_ID);
-    if roots.len() > 1 {
+    let root_count = count_devices(ROOT_HARDWARE_ID);
+    let exists = if root_count > 1 {
         remove_root_device();
-    }
-    let _ = bind_root_device(drivers)?;
+        root_device_exists()
+    } else {
+        root_count == 1
+    };
+    let _ = bind_root_device_with(drivers, exists)?;
     Ok(())
 }
 
 pub fn bind_root_device(drivers: &Path) -> Result<Finished> {
-    if !root_device_exists() {
+    bind_root_device_with(drivers, root_device_exists())
+}
+
+fn bind_root_device_with(drivers: &Path, exists: bool) -> Result<Finished> {
+    if !exists {
         create_root_device()?;
     }
     let inf = wide_path(&drivers.join(BUS_PACKAGE));
@@ -160,7 +167,7 @@ pub fn bind_root_device(drivers: &Path) -> Result<Finished> {
 }
 
 pub fn root_device_exists() -> bool {
-    !find_devices(ROOT_HARDWARE_ID).is_empty()
+    count_devices(ROOT_HARDWARE_ID) > 0
 }
 
 pub fn remove_root_device() -> i32 {
@@ -254,10 +261,16 @@ const VIRTUAL_MOUSE_HWID: &str = r"LGHUBDevice\VID_046D&PID_C231";
 const VIRTUAL_KEYBOARD_HWID: &str = r"LGHUBDevice\VID_046D&PID_C232";
 
 fn is_our_virtual_device(set: HDEVINFO, info: &SP_DEVINFO_DATA) -> bool {
-    has_hardware_id(set, info, MOUSE_HARDWARE_ID)
-        || has_hardware_id(set, info, KEYBOARD_HARDWARE_ID)
-        || has_hardware_id(set, info, VIRTUAL_MOUSE_HWID)
-        || has_hardware_id(set, info, VIRTUAL_KEYBOARD_HWID)
+    has_any_hardware_id(
+        set,
+        info,
+        &[
+            MOUSE_HARDWARE_ID,
+            KEYBOARD_HARDWARE_ID,
+            VIRTUAL_MOUSE_HWID,
+            VIRTUAL_KEYBOARD_HWID,
+        ],
+    )
 }
 
 fn visit_leftover_devices(action: Leftovers) -> i32 {
@@ -454,7 +467,11 @@ fn package_from(values: &[&str]) -> Option<Package> {
 }
 
 fn has_hardware_id(set: HDEVINFO, info: &SP_DEVINFO_DATA, target: &str) -> bool {
-    let mut buffer = [0u8; 1024];
+    has_any_hardware_id(set, info, &[target])
+}
+
+fn has_any_hardware_id(set: HDEVINFO, info: &SP_DEVINFO_DATA, targets: &[&str]) -> bool {
+    let mut buffer = [0u16; 512];
     let mut size = 0u32;
     // SAFETY: the buffer is owned by us, and info is a valid pointer from
     // SetupDiEnumDeviceInfo.
@@ -464,28 +481,30 @@ fn has_hardware_id(set: HDEVINFO, info: &SP_DEVINFO_DATA, target: &str) -> bool 
             info,
             SPDRP_HARDWAREID,
             None,
-            Some(&mut buffer),
+            Some(bytemuck::cast_slice_mut(&mut buffer)),
             Some(&mut size),
         )
     };
     if ok.is_err() || size == 0 {
         return false;
     }
-    let units: Vec<u16> = buffer[..size as usize]
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect();
+    let unit_count = (size as usize / 2).min(buffer.len());
+    multi_sz_matches(&buffer[..unit_count], targets)
+}
+
+fn multi_sz_matches(units: &[u16], targets: &[&str]) -> bool {
     units
         .split(|&unit| unit == 0)
         .filter(|slice| !slice.is_empty())
         .any(|slice| {
-            String::from_utf16(slice)
-                .is_ok_and(|hardware_id| hardware_id.eq_ignore_ascii_case(target))
+            targets
+                .iter()
+                .any(|target| eq_ascii_ignore_case_wide(slice, target))
         })
 }
 
-fn find_devices(hardware_id: &str) -> Vec<String> {
-    let mut found = Vec::new();
+fn count_devices(hardware_id: &str) -> usize {
+    let mut found = 0;
     let enumerator = wide("ROOT");
     // SAFETY: the buffer is sized by us and the set outlives the loop.
     unsafe {
@@ -508,14 +527,8 @@ fn find_devices(hardware_id: &str) -> Vec<String> {
                 break;
             }
             index += 1;
-            if !has_hardware_id(set.handle(), &info, hardware_id) {
-                continue;
-            }
-            let mut buffer = [0u16; 512];
-            if SetupDiGetDeviceInstanceIdW(set.handle(), &info, Some(&mut buffer), None).is_ok() {
-                if let Ok(id) = PCWSTR(buffer.as_ptr()).to_string() {
-                    found.push(id);
-                }
+            if has_hardware_id(set.handle(), &info, hardware_id) {
+                found += 1;
             }
         }
     }
@@ -561,5 +574,17 @@ mod tests {
         let answer =
             is_the_build_we_speak_to(Path::new(r"Z:\no\such\folder"), Finished::AfterRestart);
         assert!(answer.is_ok());
+    }
+
+    #[test]
+    fn multi_sz_hardware_id_matching_skips_empty_entries_and_ignores_case() {
+        let mut units: Vec<u16> = "\0hid\\vid_046d&pid_c231\0LGHUBDevice\\Other\0\0"
+            .encode_utf16()
+            .collect();
+        assert!(multi_sz_matches(&units, &[MOUSE_HARDWARE_ID]));
+        assert!(!multi_sz_matches(&units, &[KEYBOARD_HARDWARE_ID]));
+
+        units.clear();
+        assert!(!multi_sz_matches(&units, &[MOUSE_HARDWARE_ID]));
     }
 }

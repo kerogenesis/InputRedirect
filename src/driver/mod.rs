@@ -22,7 +22,7 @@ use std::fmt;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -270,17 +270,23 @@ impl Driver {
         let mut names = Vec::new();
         let mut plugged = self.plugged_devices();
 
-        if let Some(id) = plugged.keyboard {
+        let keyboard_unplugged = if let Some(id) = plugged.keyboard {
             if self.connection().unplug(id).is_ok() {
                 plugged.keyboard = None;
+                true
             } else {
                 names.push("keyboard");
+                false
             }
-        }
+        } else {
+            false
+        };
 
         // Give the driver and PnP manager time to tear down the first device
         // before requesting the second one.
-        sleep(Duration::from_millis(350));
+        if keyboard_unplugged && plugged.mouse.is_some() {
+            sleep(Duration::from_millis(350));
+        }
 
         if let Some(id) = plugged.mouse {
             if self.connection().unplug(id).is_ok() {
@@ -523,7 +529,12 @@ pub(crate) fn system32(program: &str) -> PathBuf {
     system_directory().join(program)
 }
 
-pub(crate) fn system_directory() -> PathBuf {
+pub(crate) fn system_directory() -> &'static Path {
+    static DIR: LazyLock<PathBuf> = LazyLock::new(read_system_directory);
+    &DIR
+}
+
+fn read_system_directory() -> PathBuf {
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::Foundation::MAX_PATH;
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
