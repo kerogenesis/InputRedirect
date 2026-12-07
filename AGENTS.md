@@ -47,8 +47,9 @@ Do not describe a change as working because it looks right.
   one build of the driver. Never relax an assertion to make a build pass.
 - The timeouts, retries and pauses in `src/driver/` were chosen against real
   hardware behaviour. Leave them unless the change is about them.
-- Small helpers already exist for path encoding, process lookup, device
-  enumeration and handle ownership. Search before adding another.
+- Small helpers already exist for path/wide-string encoding, case-insensitive
+  UTF-16 matching, process lookup, device enumeration and handle ownership.
+  Search before adding another.
 
 ## Comments, names and tests
 
