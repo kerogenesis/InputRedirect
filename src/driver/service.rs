@@ -11,8 +11,6 @@ use windows::Win32::System::Services::{
 };
 use windows::core::PCWSTR;
 
-use super::wide;
-
 /// The bus is the one that tells us whether the package is installed at all;
 /// the other two are brought up by plug and play behind it.
 pub const BUS: &str = "logi_joy_bus_enum";
@@ -42,19 +40,20 @@ struct ServiceHandle {
 
 impl ServiceHandle {
     fn open(name: &str, access: u32) -> Option<Self> {
-        let name = wide(name);
-        // SAFETY: both handles are closed in Drop, and the name outlives the call.
-        unsafe {
-            let manager =
-                OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).ok()?;
-            match OpenServiceW(manager, PCWSTR(name.as_ptr()), access) {
-                Ok(service) => Some(Self { manager, service }),
-                Err(_) => {
-                    let _ = CloseServiceHandle(manager);
-                    None
+        super::with_wide(name, |name| {
+            // SAFETY: both handles are closed in Drop, and `name` stays valid for this closure.
+            unsafe {
+                let manager =
+                    OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).ok()?;
+                match OpenServiceW(manager, name, access) {
+                    Ok(service) => Some(Self { manager, service }),
+                    Err(_) => {
+                        let _ = CloseServiceHandle(manager);
+                        None
+                    }
                 }
             }
-        }
+        })
     }
 }
 

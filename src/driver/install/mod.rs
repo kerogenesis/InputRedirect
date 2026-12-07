@@ -20,7 +20,9 @@ use windows::core::PCWSTR;
 use crate::error::{Error, Result};
 
 use super::device::DeviceInfoSet;
-use super::{holders, process, service, system32, version, wide, wide_path};
+use super::{
+    eq_ascii_ignore_case_wide, holders, process, service, system32, version, wide, wide_path,
+};
 
 const ROOT_HARDWARE_ID: &str = r"root\LGHUBVirtualBus";
 const SYSTEM_DEVICE_CLASS: windows::core::GUID =
@@ -387,7 +389,7 @@ fn pnputil<const N: usize>(arguments: [&str; N]) -> Result<Output> {
             "the system installer could not be run: {error}"
         ))),
         Err(_) => {
-            process::terminate(id, |name| name.eq_ignore_ascii_case(INSTALLER));
+            process::terminate_wide(id, |name| eq_ascii_ignore_case_wide(name, INSTALLER));
             Err(Error::Install(format!(
                 "the system installer did not finish within {} seconds",
                 INSTALLER_TIMEOUT.as_secs()

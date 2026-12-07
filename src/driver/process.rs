@@ -37,18 +37,42 @@ impl Drop for OwnedHandle {
     }
 }
 
-/// The ids of the running processes whose file name `wanted` accepts.
-///
-/// Looking changes nothing, which is worth saying because the caller usually
-/// looks in order to close something afterwards.
-pub fn ids_of(wanted: impl Fn(&str) -> bool) -> Vec<u32> {
-    let mut found = Vec::new();
+/// Returns true if any running process file name satisfies `wanted` without allocating.
+pub fn any_wide(wanted: impl Fn(&[u16]) -> bool) -> bool {
+    let mut matched = false;
+    for_each_process(|entry| {
+        if wanted(wide_name_of(entry)) {
+            matched = true;
+            return false;
+        }
+        true
+    });
+    matched
+}
 
+/// The ids of the running processes whose file name `wanted` accepts.
+pub fn ids_of_wide(wanted: impl Fn(&[u16]) -> bool) -> Vec<u32> {
+    let mut found = Vec::new();
+    for_each_process(|entry| {
+        if wanted(wide_name_of(entry)) {
+            found.push(entry.th32ProcessID);
+        }
+        true
+    });
+    found
+}
+
+#[cfg(test)]
+pub fn ids_of(wanted: impl Fn(&str) -> bool) -> Vec<u32> {
+    ids_of_wide(|units| wanted(&String::from_utf16_lossy(units)))
+}
+
+fn for_each_process(mut visit: impl FnMut(&PROCESSENTRY32W) -> bool) {
     // SAFETY: the entry is given its real size before Windows is asked to fill
     // it in, and the snapshot outlives every call that reads from it.
     unsafe {
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return found;
+            return;
         };
         let snapshot = OwnedHandle(snapshot);
 
@@ -59,15 +83,12 @@ pub fn ids_of(wanted: impl Fn(&str) -> bool) -> Vec<u32> {
 
         let mut listed = Process32FirstW(snapshot.get(), &mut entry).is_ok();
         while listed {
-            if wanted(&name_of(&entry)) {
-                found.push(entry.th32ProcessID);
+            if !visit(&entry) {
+                break;
             }
-
             listed = Process32NextW(snapshot.get(), &mut entry).is_ok();
         }
     }
-
-    found
 }
 
 /// Closes a process, but only if its image name is still one `wanted` accepts.
@@ -85,7 +106,7 @@ pub fn ids_of(wanted: impl Fn(&str) -> bool) -> Vec<u32> {
 ///
 /// A process that has already gone, or one we are not allowed to close, is not
 /// reported: either way it is not in the way any more.
-pub fn terminate(process: u32, wanted: impl Fn(&str) -> bool) {
+pub fn terminate_wide(process: u32, wanted: impl Fn(&[u16]) -> bool) {
     // SAFETY: the handle is owned by the guard below and closed with it.
     let opened = unsafe {
         OpenProcess(
@@ -100,7 +121,8 @@ pub fn terminate(process: u32, wanted: impl Fn(&str) -> bool) {
     };
     let handle = OwnedHandle(handle);
 
-    if image_name(handle.get()).is_some_and(|name| wanted(&name)) {
+    let mut buffer = [0u16; LONGEST_PATH];
+    if image_name_slice(handle.get(), &mut buffer).is_some_and(wanted) {
         // SAFETY: the handle names the process whose image was just read.
         unsafe {
             let _ = TerminateProcess(handle.get(), 0);
@@ -108,12 +130,16 @@ pub fn terminate(process: u32, wanted: impl Fn(&str) -> bool) {
     }
 }
 
+#[cfg(test)]
+pub fn terminate(process: u32, wanted: impl Fn(&str) -> bool) {
+    terminate_wide(process, |units| wanted(&String::from_utf16_lossy(units)));
+}
+
 /// The file name of the running image behind a handle, without its directory.
 ///
 /// `None` when Windows will not say - a process that is already exiting, or one
 /// this program may not ask about. Nothing is closed on an answer like that.
-fn image_name(handle: HANDLE) -> Option<String> {
-    let mut buffer = [0u16; LONGEST_PATH];
+fn image_name_slice(handle: HANDLE, buffer: &mut [u16; LONGEST_PATH]) -> Option<&[u16]> {
     let mut written = buffer.len() as u32;
 
     // SAFETY: the buffer is described with its real length, and Windows writes
@@ -128,21 +154,35 @@ fn image_name(handle: HANDLE) -> Option<String> {
         .ok()?;
     }
 
-    let path = String::from_utf16_lossy(&buffer[..written as usize]);
-    let name = path.rsplit(['\\', '/']).next()?;
+    Some(file_name_from_wide_path(&buffer[..written as usize]))
+}
 
-    Some(name.to_owned())
+fn file_name_from_wide_path(path: &[u16]) -> &[u16] {
+    let start = path
+        .iter()
+        .rposition(|&unit| unit == u16::from(b'\\') || unit == u16::from(b'/'))
+        .map_or(0, |index| index + 1);
+    &path[start..]
+}
+
+#[cfg(test)]
+fn image_name(handle: HANDLE) -> Option<String> {
+    let mut buffer = [0u16; LONGEST_PATH];
+    image_name_slice(handle, &mut buffer).map(String::from_utf16_lossy)
 }
 
 /// The file name Windows reports for a process, without the padding that
 /// follows it in the fixed-size field.
-fn name_of(entry: &PROCESSENTRY32W) -> String {
+fn wide_name_of(entry: &PROCESSENTRY32W) -> &[u16] {
     let name = &entry.szExeFile;
     let padding = name.iter().position(|&unit| unit == 0);
-
-    String::from_utf16_lossy(&name[..padding.unwrap_or(name.len())])
+    &name[..padding.unwrap_or(name.len())]
 }
 
+#[cfg(test)]
+fn name_of(entry: &PROCESSENTRY32W) -> String {
+    String::from_utf16_lossy(wide_name_of(entry))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +202,28 @@ mod tests {
         assert_eq!(name_of(&entry("")), "");
     }
 
+    #[test]
+    fn wide_path_extracts_the_trailing_file_name_for_both_separators() {
+        let backslash: Vec<u16> = r"C:\Program Files\LGHUB\lghub_agent.exe"
+            .encode_utf16()
+            .collect();
+        let slash: Vec<u16> = "C:/LGHUB/lghub.exe".encode_utf16().collect();
+        let bare: Vec<u16> = "lghub.exe".encode_utf16().collect();
+
+        assert_eq!(
+            String::from_utf16_lossy(file_name_from_wide_path(&backslash)),
+            "lghub_agent.exe"
+        );
+        assert_eq!(
+            String::from_utf16_lossy(file_name_from_wide_path(&slash)),
+            "lghub.exe"
+        );
+        assert_eq!(
+            String::from_utf16_lossy(file_name_from_wide_path(&bare)),
+            "lghub.exe"
+        );
+        assert!(file_name_from_wide_path(&[]).is_empty());
+    }
     #[test]
     fn a_name_no_process_has_matches_nothing() {
         assert!(ids_of(|name| name == "no_such_process_of_ours.exe").is_empty());

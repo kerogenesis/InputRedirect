@@ -489,6 +489,29 @@ pub(crate) fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+pub(crate) fn with_wide<T>(value: &str, f: impl FnOnce(windows::core::PCWSTR) -> T) -> T {
+    let mut stack = [0u16; 64];
+    let mut len = 0;
+    for unit in value.encode_utf16() {
+        if len + 1 >= stack.len() {
+            let heap = wide(value);
+            return f(windows::core::PCWSTR(heap.as_ptr()));
+        }
+        stack[len] = unit;
+        len += 1;
+    }
+    stack[len] = 0;
+    f(windows::core::PCWSTR(stack.as_ptr()))
+}
+
+pub(crate) fn eq_ascii_ignore_case_wide(units: &[u16], ascii: &str) -> bool {
+    debug_assert!(ascii.is_ascii());
+    units.len() == ascii.len()
+        && units
+            .iter()
+            .zip(ascii.bytes())
+            .all(|(&unit, expected)| unit <= 0x7F && (unit as u8).eq_ignore_ascii_case(&expected))
+}
 pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
     path.as_os_str()
         .encode_wide()
@@ -541,5 +564,14 @@ mod tests {
             }
         });
         assert_eq!(id.ok(), Some(3));
+    }
+
+    #[test]
+    fn utf16_ascii_case_insensitive_matching_ignores_case_and_rejects_non_ascii() {
+        let upper: Vec<u16> = "LGHUB_AGENT.EXE".encode_utf16().collect();
+        assert!(eq_ascii_ignore_case_wide(&upper, "lghub_agent.exe"));
+        assert!(!eq_ascii_ignore_case_wide(&upper[..5], "lghub_agent.exe"));
+        assert!(!eq_ascii_ignore_case_wide(&[0x212A], "k"));
+        assert!(!eq_ascii_ignore_case_wide(&[0xD800], "a"));
     }
 }

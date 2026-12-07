@@ -21,15 +21,13 @@
 //! Nothing of the user's is lost: profiles, macros and lighting live in the
 //! application's own files and are applied again the next time it runs.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{JoinHandle, sleep, spawn};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::{JoinHandle, spawn};
 use std::time::Duration;
 
 use crate::error::Error;
 
-use super::{process, service};
-
+use super::{eq_ascii_ignore_case_wide, process, service};
 /// The processes G HUB is made of. The agent is the one that takes the virtual
 /// devices; the others put it back on its feet.
 const PROCESSES: [&str; 4] = [
@@ -50,23 +48,21 @@ const LAMP_SERVICE: &str = "logi_lamparray_service";
 pub const LAMP_STILL_HOLDING: &str =
     "the Logitech `LampArray` service keeps the virtual bus open and would not stop";
 
-/// How long the watchdog waits between looks, and in how small a step. The step
-/// is what makes stopping it feel immediate.
+/// How long the watchdog waits between looks.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
-const WATCH_STEP: Duration = Duration::from_millis(100);
 
 /// Whether anything that would block the virtual devices is running: G HUB
 /// itself, or the `LampArray` service whose process holds the bus device open.
 pub fn blockers_running() -> bool {
-    blockers(&theirs(), service::is_running(LAMP_SERVICE))
+    process::any_wide(is_theirs_wide) || service::is_running(LAMP_SERVICE)
 }
 
 /// The same question, over what was found rather than over the machine, so the
 /// `LampArray`-only case is testable without touching a real service.
+#[cfg(test)]
 fn blockers(their_processes: &[u32], lamp_running: bool) -> bool {
     !their_processes.is_empty() || lamp_running
 }
-
 /// Stops the updater service, the `LampArray` service and every process of G HUB
 /// that is up.
 ///
@@ -82,7 +78,7 @@ pub fn stop_blockers() -> bool {
     for their_process in theirs() {
         // The same question is asked again inside, of the handle rather than
         // the id: this list is a moment old, and ids are handed out again.
-        process::terminate(their_process, is_theirs);
+        process::terminate_wide(their_process, is_theirs_wide);
     }
 
     lamp_stopped
@@ -95,11 +91,16 @@ fn keep_blockers_down() {
     }
 }
 
+struct WatchState {
+    watching: Mutex<bool>,
+    wake: Condvar,
+}
+
 /// Keeps the blockers closed for as long as this value is alive. Dropping it
 /// stops the thread, waits for it, and starts the `LampArray` service again if
 /// it was running when the watchdog arrived.
 pub struct Watchdog {
-    watching: Arc<AtomicBool>,
+    state: Arc<WatchState>,
     thread: Option<JoinHandle<()>>,
     restore: Option<fn()>,
 }
@@ -126,17 +127,20 @@ impl Watchdog {
     /// The thread that repeats `action` every second until dropped. Tests hand
     /// it a no-op, so a dropped watchdog cannot stop anything real.
     fn spawn(action: fn()) -> Self {
-        let watching = Arc::new(AtomicBool::new(true));
-        let flag = Arc::clone(&watching);
+        let state = Arc::new(WatchState {
+            watching: Mutex::new(true),
+            wake: Condvar::new(),
+        });
+        let shared = Arc::clone(&state);
 
         let thread = spawn(move || {
-            while wait(&flag) {
+            while wait(&shared) {
                 action();
             }
         });
 
         Self {
-            watching,
+            state,
             thread: Some(thread),
             restore: None,
         }
@@ -145,7 +149,15 @@ impl Watchdog {
 
 impl Drop for Watchdog {
     fn drop(&mut self) {
-        self.watching.store(false, Ordering::Relaxed);
+        {
+            let mut watching = self
+                .state
+                .watching
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *watching = false;
+        }
+        self.state.wake.notify_one();
 
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -163,45 +175,53 @@ fn restore_lamp() {
     let _ = service::start_and_wait(LAMP_SERVICE);
 }
 
-/// Waits out one interval in short steps. False means the watchdog was asked to
-/// stop while it waited.
-fn wait(watching: &AtomicBool) -> bool {
-    let mut waited = Duration::ZERO;
-
-    while waited < WATCH_INTERVAL {
-        if !watching.load(Ordering::Relaxed) {
-            return false;
-        }
-
-        sleep(WATCH_STEP);
-        waited += WATCH_STEP;
+/// Waits out one interval or returns immediately when the watchdog is asked to stop.
+fn wait(state: &WatchState) -> bool {
+    let watching = state
+        .watching
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !*watching {
+        return false;
     }
-
-    watching.load(Ordering::Relaxed)
+    let (watching, _) = state
+        .wake
+        .wait_timeout_while(watching, WATCH_INTERVAL, |still_watching| *still_watching)
+        .unwrap_or_else(PoisonError::into_inner);
+    *watching
 }
 
 /// The running processes that belong to G HUB.
 fn theirs() -> Vec<u32> {
-    process::ids_of(is_theirs)
+    process::ids_of_wide(is_theirs_wide)
 }
 
 /// Windows file names are case insensitive, and the whole name has to match:
 /// something merely starting like theirs is somebody else's program.
+fn is_theirs_wide(name: &[u16]) -> bool {
+    PROCESSES
+        .iter()
+        .any(|their_name| eq_ascii_ignore_case_wide(name, their_name))
+}
+
+#[cfg(test)]
 fn is_theirs(name: &str) -> bool {
     PROCESSES
         .iter()
         .any(|their_name| name.eq_ignore_ascii_case(their_name))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn every_part_of_g_hub_is_recognised_whatever_case_it_is_written_in() {
         assert!(is_theirs("lghub_agent.exe"));
         assert!(is_theirs("LGHUB_AGENT.EXE"));
         assert!(is_theirs("LGHub_System_Tray.exe"));
+        let wide: Vec<u16> = "LGHub_System_Tray.exe".encode_utf16().collect();
+        assert!(is_theirs_wide(&wide));
     }
 
     #[test]
@@ -245,13 +265,16 @@ mod tests {
 
     #[test]
     fn a_watchdog_stops_and_is_waited_for_when_it_is_dropped() {
+        let started = std::time::Instant::now();
         let watchdog = Watchdog::spawn(|| {});
         drop(watchdog);
+        assert!(started.elapsed() < WATCH_INTERVAL);
 
-        // Getting here at all is the assertion: a watchdog that outlived its
-        // owner would hang this test.
-        let watching = AtomicBool::new(false);
-        assert!(!wait(&watching));
+        let stopped = WatchState {
+            watching: Mutex::new(false),
+            wake: Condvar::new(),
+        };
+        assert!(!wait(&stopped));
     }
 
     /// A watchdog that arrived while the `LampArray` service was running starts
