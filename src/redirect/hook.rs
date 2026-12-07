@@ -281,10 +281,10 @@ unsafe extern "system" fn mouse_hook(code: i32, event: WPARAM, data: LPARAM) -> 
     // SAFETY: for code >= 0 Windows guarantees lparam points at a MSLLHOOKSTRUCT.
     let info = unsafe { &*(data.0 as *const MSLLHOOKSTRUCT) };
 
-    if let Some(button) = button_of(event.0 as u32, info.mouseData) {
-        if decided_safely(|| on_button(button)) == Decision::Swallow {
-            return SWALLOWED;
-        }
+    if let Some(button) = button_of(event.0 as u32, info.mouseData)
+        && decided_safely(|| on_button(button)) == Decision::Swallow
+    {
+        return SWALLOWED;
     }
 
     // SAFETY: as above - the event travels on untouched.

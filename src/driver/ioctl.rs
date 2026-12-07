@@ -387,8 +387,10 @@ mod tests {
         let declared = u32::from_le_bytes(payload[0x0C..0x10].try_into().unwrap()) as usize;
 
         let units: Vec<u16> = payload[0x10..0x10 + declared - 4]
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
 
         assert_eq!(

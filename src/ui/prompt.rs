@@ -256,7 +256,7 @@ mod tests {
     /// value that means the tick never arrives.
     #[test]
     fn a_wait_longer_than_windows_can_count_is_not_mistaken_for_forever() {
-        assert!(milliseconds_of(Duration::from_secs(60 * 60 * 24 * 365)) < INFINITE);
+        assert!(milliseconds_of(Duration::from_hours(8760)) < INFINITE);
         assert!(milliseconds_of(Duration::MAX) < INFINITE);
     }
 }

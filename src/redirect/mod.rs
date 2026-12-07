@@ -605,10 +605,10 @@ mod tests {
         fn modifiers(&self) -> Modifiers {
             let mut held = Modifiers::empty();
             for usage in 0..=u8::MAX {
-                if self.held[usize::from(usage)] {
-                    if let Some(modifier) = modifier_of(usage) {
-                        held.insert(modifier);
-                    }
+                if self.held[usize::from(usage)]
+                    && let Some(modifier) = modifier_of(usage)
+                {
+                    held.insert(modifier);
                 }
             }
             held

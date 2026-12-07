@@ -222,24 +222,33 @@ mod tests {
             String::from_utf16_lossy(file_name_from_wide_path(&bare)),
             "lghub.exe"
         );
-        assert!(file_name_from_wide_path(&[]).is_empty());
+        assert_eq!(file_name_from_wide_path(&[]), []);
     }
     #[test]
     fn a_name_no_process_has_matches_nothing() {
-        assert!(ids_of(|name| name == "no_such_process_of_ours.exe").is_empty());
+        assert_eq!(
+            ids_of(|name| name == "no_such_process_of_ours.exe"),
+            [] as [u32; 0]
+        );
     }
 
     /// Every machine runs at least the process asking the question.
     #[test]
     fn the_listing_finds_the_program_that_is_asking() {
-        assert!(!ids_of(|name| name.eq_ignore_ascii_case(&ours())).is_empty());
+        assert_ne!(
+            ids_of(|name| name.eq_ignore_ascii_case(&ours())),
+            [] as [u32; 0]
+        );
     }
 
     /// Listing repeatedly must not run the process out of handles.
     #[test]
     fn listing_over_and_over_leaves_nothing_open() {
         for _ in 0..64 {
-            assert!(!ids_of(|name| name.eq_ignore_ascii_case(&ours())).is_empty());
+            assert_ne!(
+                ids_of(|name| name.eq_ignore_ascii_case(&ours())),
+                [] as [u32; 0]
+            );
         }
     }
 

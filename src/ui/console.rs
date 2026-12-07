@@ -87,10 +87,10 @@ pub fn release_console() {
     // SAFETY: the attributes written back are the ones read at startup from the
     // handles this process owns.
     unsafe {
-        if let Some(mode) = original.mode {
-            if let Ok(output) = GetStdHandle(STD_OUTPUT_HANDLE) {
-                let _ = SetConsoleMode(output, mode);
-            }
+        if let Some(mode) = original.mode
+            && let Ok(output) = GetStdHandle(STD_OUTPUT_HANDLE)
+        {
+            let _ = SetConsoleMode(output, mode);
         }
         let _ = SetConsoleOutputCP(original.code_page);
     }

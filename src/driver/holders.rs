@@ -179,12 +179,15 @@ mod tests {
 
     #[test]
     fn asking_about_nothing_names_nobody() {
-        assert!(of(&[]).is_empty());
+        assert_eq!(of(&[]), [] as [String; 0]);
     }
 
     #[test]
     fn nobody_holds_a_file_that_is_not_there() {
-        assert!(of(&[PathBuf::from(r"Z:\no\such\folder\no_such_driver.sys")]).is_empty());
+        assert_eq!(
+            of(&[PathBuf::from(r"Z:\no\such\folder\no_such_driver.sys")]),
+            [] as [String; 0]
+        );
     }
 
     /// The file this test runs from is open by definition, so a machine where

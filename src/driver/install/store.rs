@@ -117,7 +117,10 @@ mod tests {
 
     #[test]
     fn a_package_that_was_never_installed_has_no_published_names() {
-        assert!(published_names("input_redirect_no_such_package.inf").is_empty());
+        assert_eq!(
+            published_names("input_redirect_no_such_package.inf"),
+            [] as [String; 0]
+        );
     }
 
     #[test]
