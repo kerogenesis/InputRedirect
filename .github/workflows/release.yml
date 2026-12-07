@@ -1,15 +1,11 @@
 name: Release
 
-# A release is cut from a tag, never from whatever landed on main last. The tag
-# names the version, decides which commit is published, and stays valid.
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
 
-# Two pushes of the same tag must not race to create the same release, and a
-# publish that is already under way is not worth cancelling.
 concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
@@ -22,8 +18,6 @@ jobs:
   release:
     runs-on: windows-latest
 
-    # Creating a release and uploading its assets needs more than the read-only
-    # token a workflow is given by default.
     permissions:
       contents: write
 
@@ -38,8 +32,6 @@ jobs:
           $tag = '${{ github.ref_name }}'
           $version = $tag -replace '^v', ''
 
-          # A tag that disagrees with Cargo.toml would publish an archive whose
-          # name and whose executable claim different versions.
           $declared = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ($declared -ne $version) {
             throw "the tag says $version but Cargo.toml says $declared"
@@ -63,10 +55,7 @@ jobs:
           key: cargo-${{ runner.os }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: cargo-${{ runner.os }}-${{ steps.toolchain.outputs.version }}-
 
-      # The checks repeated here are the ones that decide whether the artifact
-      # is fit to publish. Formatting and lints are CI's job: they say nothing
-      # about the bytes that ship. This one is kept in step with ci.yml, see
-      # there for why the signer and the vendor are two separate questions.
+      # Kept in sync with ci.yml; see there for why catalog signer and INF vendor are both checked.
       - name: Verify the signed driver files
         shell: pwsh
         run: |
@@ -141,8 +130,6 @@ jobs:
 
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
 
-          # A published hash is how someone checks that what they downloaded is
-          # what this run built.
           $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
           Set-Content -Path "dist/$name.zip.sha256" -Value "$hash  $name.zip"
 
@@ -158,9 +145,6 @@ jobs:
         run: |
           $version = '${{ steps.version.outputs.version }}'
 
-          # --generate-notes writes up the commits and pull requests since the
-          # previous tag, which is what makes the releases page worth reading.
-          # --verify-tag refuses to invent a tag if the push was somehow lost.
           $arguments = @(
             'release', 'create', '${{ steps.version.outputs.tag }}',
             '${{ steps.package.outputs.archive }}',
@@ -169,8 +153,5 @@ jobs:
             '--generate-notes',
             '--verify-tag'
           )
-
-          # A tag like v0.2.0-rc1 is not something to hand people by default.
           if ($version -match '-') { $arguments += '--prerelease' }
-
           gh @arguments

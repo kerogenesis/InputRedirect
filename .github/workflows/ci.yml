@@ -6,11 +6,7 @@ on:
   pull_request:
   workflow_dispatch:
 
-# RUSTFLAGS is deliberately not set here: an environment variable replaces
-# `build.rustflags` from .cargo/config.toml instead of adding to it, which would
-# silently drop `-C target-feature=+crt-static` and produce a release binary
-# that needs the Visual C++ runtime installed. The lint step passes
-# `-D warnings` on its own command line.
+# Keep RUSTFLAGS unset: setting it overrides `.cargo/config.toml` and drops `+crt-static`.
 env:
   CARGO_TERM_COLOR: always
 
@@ -22,8 +18,6 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v7
 
-      # The cache holds compiled artifacts, and those are only reusable by the
-      # exact compiler that produced them.
       - name: Record the toolchain version
         id: toolchain
         shell: bash
@@ -39,15 +33,8 @@ jobs:
           key: cargo-${{ runner.os }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: cargo-${{ runner.os }}-${{ steps.toolchain.outputs.version }}-
 
-      # These files are installed into the system driver store, so this is the
-      # step that decides what a user ends up running in the kernel: the package
-      # has to be complete, it has to carry the signature Windows requires of a
-      # kernel driver, and it has to be Logitech's package.
-      #
-      # Those are two separate questions. A kernel driver on x64 cannot be
-      # signed by its vendor - the vendor submits it and Microsoft signs the
-      # catalogue - so the signer says nothing about who wrote it, and the
-      # vendor is stated in the INF.
+      # x64 kernel drivers are WHQL-signed by Microsoft, so check both the catalog signature
+      # and the INF Vendor field.
       - name: Verify the signed driver files
         shell: pwsh
         run: |
@@ -88,16 +75,11 @@ jobs:
             }
           }
 
-          # Printed, not compared: nothing in the repository records what the
-          # hashes are meant to be. A change to these lines in a pull request
-          # diff is a change to the bytes that get installed.
+          # Logged for inspection; the repo does not pin expected driver hashes.
           Get-ChildItem drivers -File | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           }
 
-      # Fails when Cargo.toml and Cargo.lock disagree, which is worth saying in
-      # its own step: the alternative is a lint or test step failing for a
-      # reason that has nothing to do with the code.
       - name: Check that the lockfile matches Cargo.toml
         shell: pwsh
         run: cargo metadata --locked --format-version 1 | Out-Null
@@ -121,15 +103,7 @@ jobs:
           Copy-Item target/x86_64-pc-windows-msvc/release/InputRedirect.exe dist/
           Get-Item dist/InputRedirect.exe | Format-List Name, Length, LastWriteTime
 
-      # The whole point of the static CRT is that the published .exe runs on a
-      # machine without the Visual C++ redistributable, so it is checked rather
-      # than assumed.
-      #
-      # The names of imported DLLs are plain ASCII inside the executable, so the
-      # check reads the file itself. dumpbin would be the obvious tool, but it
-      # only exists inside a Visual Studio developer prompt - it is not on the
-      # runner's PATH, and pulling one in for a substring search is not worth an
-      # extra action.
+      # Scan raw ASCII imports instead of running dumpbin (unavailable outside VS Developer Prompt).
       - name: Check that the binary is statically linked
         shell: pwsh
         run: |
@@ -145,8 +119,6 @@ jobs:
 
           Write-Host 'No reference to the Visual C++ runtime, the CRT is linked in.'
 
-      # A run artifact is enough for looking at a build of a branch or a pull
-      # request. Anything meant to be downloaded by name comes from a tag.
       - name: Upload the build artifact
         uses: actions/upload-artifact@v7
         with:
@@ -154,9 +126,7 @@ jobs:
           path: dist/InputRedirect.exe
           if-no-files-found: error
 
-  # An advisory against a crate this program links into an elevated process is
-  # worth hearing about on the push that introduced it. The job reads Cargo.lock
-  # rather than building, so it needs neither Windows nor the toolchain cache.
+  # Reads Cargo.lock only, so ubuntu-latest avoids Windows runner overhead.
   audit:
     runs-on: ubuntu-latest
 
