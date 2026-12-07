@@ -261,12 +261,13 @@ fn interface_paths(interface: &GUID) -> Vec<String> {
 }
 
 fn interface_device_path(set: HDEVINFO, data: &SP_DEVICE_INTERFACE_DATA) -> Option<String> {
+    let header_size = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
     let mut needed = 0;
     // SAFETY: passing `None` with length 0 queries the required buffer size into `needed`.
     unsafe {
         let _ = SetupDiGetDeviceInterfaceDetailW(set, data, None, 0, Some(&mut needed), None);
     }
-    if needed == 0 {
+    if (needed as usize) < header_size {
         return None;
     }
 
@@ -274,20 +275,67 @@ fn interface_device_path(set: HDEVINFO, data: &SP_DEVICE_INTERFACE_DATA) -> Opti
     let detail = buffer
         .as_mut_ptr()
         .cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
-    // SAFETY: `buffer` is allocated with `needed` bytes (at least `cbSize` when non-zero)
-    // and aligned for `u32`, matching `SP_DEVICE_INTERFACE_DETAIL_DATA_W` alignment;
-    // the second call writes `DevicePath` as a null-terminated UTF-16 string within `needed`.
+    // SAFETY: `buffer` has at least `header_size` bytes (`needed >= header_size`)
+    // and 4-byte `u32` alignment, matching `SP_DEVICE_INTERFACE_DETAIL_DATA_W`;
+    // SetupDi writes at most `needed` bytes into it.
     unsafe {
-        (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+        (*detail).cbSize = header_size as u32;
         SetupDiGetDeviceInterfaceDetailW(set, data, Some(detail), needed, None, None).ok()?;
-        let text = PCWSTR((*detail).DevicePath.as_ptr()).to_string().ok()?;
-        Some(to_native_path(&text))
     }
+
+    decode_interface_detail(&buffer, needed as usize)
+}
+
+fn decode_interface_detail(buffer: &[u32], needed: usize) -> Option<String> {
+    if needed < std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() {
+        return None;
+    }
+    let unit_offset = std::mem::offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath) / 2;
+    let units = bytemuck::cast_slice::<u32, u16>(buffer);
+    let unit_end = (needed / 2).min(units.len());
+    let path_units = units.get(unit_offset..unit_end)?;
+    let nul_pos = path_units
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(path_units.len());
+    let text = String::from_utf16(&path_units[..nul_pos]).ok()?;
+    (!text.is_empty()).then(|| to_native_path(&text))
 }
 
 fn to_native_path(path: &str) -> String {
     match path.strip_prefix(r"\\?\") {
         Some(rest) => format!(r"\??\{rest}"),
         None => path.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interface_detail_decoding_reads_device_path_within_reported_size() {
+        let path = r"\\?\root#system#0000#{1abc05c0-c378-41b9-9cef-df1aba82b015}";
+        let header_size = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+        let offset = std::mem::offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath);
+        let utf16: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        let needed = offset + utf16.len() * 2;
+        assert!(needed >= header_size);
+
+        let mut buffer = vec![0u32; needed.div_ceil(4)];
+        buffer[0] = header_size as u32;
+        let units = bytemuck::cast_slice_mut::<u32, u16>(&mut buffer);
+        units[offset / 2..offset / 2 + utf16.len()].copy_from_slice(&utf16);
+
+        assert_eq!(
+            decode_interface_detail(&buffer, needed).as_deref(),
+            Some(r"\??\root#system#0000#{1abc05c0-c378-41b9-9cef-df1aba82b015}")
+        );
+        assert_eq!(decode_interface_detail(&buffer[..1], 4), None);
+        assert_eq!(decode_interface_detail(&buffer[..1], 2), None);
+        assert_eq!(
+            decode_interface_detail(&[header_size as u32, 0], header_size),
+            None
+        );
     }
 }
