@@ -26,6 +26,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+pub use self::device::RepeatError;
 use self::device::{Devices, VirtualDeviceId};
 pub use self::ioctl::IoctlError;
 use crate::error::{Error, Result};
@@ -310,6 +311,17 @@ impl Driver {
 
     pub fn send_keyboard(&self, report: KeyboardReport) -> std::result::Result<(), IoctlError> {
         self.connection_now()?.send_keyboard(report)
+    }
+
+    pub fn send_keyboard_repeat(
+        &self,
+        release: KeyboardReport,
+        press: KeyboardReport,
+    ) -> std::result::Result<(), RepeatError> {
+        let Ok(devices) = self.connection_now() else {
+            return Err(RepeatError::NothingSent);
+        };
+        devices.send_keyboard_repeat(release, press)
     }
 
     pub fn send_mouse(&self, report: MouseReport) -> std::result::Result<(), IoctlError> {

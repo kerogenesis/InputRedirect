@@ -7,7 +7,7 @@ mod hook;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use crate::driver::Driver;
+use crate::driver::{Driver, RepeatError};
 use crate::error::{Error, Result};
 use crate::hid::{KeyboardReport, Modifiers, MouseButtons, MouseReport, ScanCode, modifier_of};
 use combo::ComboWatcher;
@@ -40,6 +40,8 @@ struct Shared {
 
 static SHARED: OnceLock<Mutex<Shared>> = OnceLock::new();
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_ENABLED: AtomicBool = AtomicBool::new(false);
+static MOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
 
 fn state() -> Option<MutexGuard<'static, Shared>> {
     let lock = SHARED.get()?;
@@ -67,6 +69,8 @@ impl Engine {
             combo: ComboWatcher::default(),
             stats: Stats::default(),
         };
+        KEYBOARD_ENABLED.store(false, Ordering::Release);
+        MOUSE_ENABLED.store(false, Ordering::Release);
         match state() {
             Some(mut existing) => *existing = fresh,
             None => {
@@ -152,6 +156,7 @@ impl Engine {
 
 fn apply_keyboard(shared: &mut Shared, enabled: bool) -> Option<Arc<Driver>> {
     shared.keyboard_enabled = enabled;
+    KEYBOARD_ENABLED.store(enabled, Ordering::Release);
     if enabled {
         return None;
     }
@@ -163,6 +168,7 @@ fn apply_keyboard(shared: &mut Shared, enabled: bool) -> Option<Arc<Driver>> {
 
 fn apply_mouse(shared: &mut Shared, enabled: bool) -> Option<Arc<Driver>> {
     shared.mouse_enabled = enabled;
+    MOUSE_ENABLED.store(enabled, Ordering::Release);
     if enabled {
         return None;
     }
@@ -183,18 +189,6 @@ fn release_mouse_waiting(driver: Option<Arc<Driver>>) {
     }
 }
 
-fn release_keyboard_without_waiting(driver: Option<Arc<Driver>>) {
-    if let Some(driver) = driver {
-        let _ = driver.send_keyboard(KeyboardReport::EMPTY);
-    }
-}
-
-fn release_mouse_without_waiting(driver: Option<Arc<Driver>>) {
-    if let Some(driver) = driver {
-        let _ = driver.send_mouse(MouseReport::EMPTY);
-    }
-}
-
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
@@ -210,6 +204,8 @@ pub fn emergency_stop() {
         };
         shared.keyboard_enabled = false;
         shared.mouse_enabled = false;
+        KEYBOARD_ENABLED.store(false, Ordering::Release);
+        MOUSE_ENABLED.store(false, Ordering::Release);
         shared.keyboard.clear();
         shared.buttons = MouseButtons::empty();
         shared.combo.clear();
@@ -270,62 +266,64 @@ fn commit_key(shared: &mut Shared, report: KeyboardReport, usage: u8, pressed: b
     }
 }
 
+fn apply_repeat_result(
+    shared: &mut Shared,
+    usage: u8,
+    release_report: KeyboardReport,
+    result: std::result::Result<(), RepeatError>,
+) -> Decision {
+    match result {
+        Ok(()) => {
+            shared.echo.expect_key(usage, false);
+            shared.echo.expect_key(usage, true);
+            shared.stats.keystrokes += 1;
+            Decision::Swallow
+        }
+        Err(RepeatError::ReleasedBeforeFailure) => {
+            shared.keyboard = release_report;
+            shared.echo.expect_key(usage, false);
+            Decision::PassThrough
+        }
+        Err(RepeatError::NothingSent) => Decision::PassThrough,
+    }
+}
+
 fn on_key(event: KeyEvent) -> Decision {
+    if !KEYBOARD_ENABLED.load(Ordering::Acquire) {
+        return Decision::PassThrough;
+    }
+    let Some(usage) = ScanCode::new(event.scan_code, event.extended).hid_usage() else {
+        return Decision::PassThrough;
+    };
     let Some(mut shared) = state() else {
         return Decision::PassThrough;
     };
-    if !shared.keyboard_enabled {
+    if !shared.keyboard_enabled || shared.driver.is_none() {
         return Decision::PassThrough;
     }
-    let Some(driver) = shared.driver.clone() else {
-        return Decision::PassThrough;
-    };
-    let key = ScanCode::new(event.scan_code, event.extended);
-    let Some(usage) = key.hid_usage() else {
-        return Decision::PassThrough;
-    };
 
     match decide_key(&mut shared, usage, event.pressed, hook::still_held) {
         KeyOutcome::Pass => Decision::PassThrough,
         KeyOutcome::Repeat(report) => {
-            drop(shared);
             let mut release_report = report;
             release_report.release(usage);
-            let _ = driver.send_keyboard(release_report);
-            if driver.send_keyboard(report).is_err() {
+            let Some(driver) = shared.driver.as_deref() else {
                 return Decision::PassThrough;
-            }
-            if let Some(mut shared) = state() {
-                shared.echo.expect_key(usage, false);
-                shared.echo.expect_key(usage, true);
-                shared.stats.keystrokes += 1;
-            }
-            Decision::Swallow
+            };
+            let result = driver.send_keyboard_repeat(release_report, report);
+            apply_repeat_result(&mut shared, usage, release_report, result)
         }
         KeyOutcome::Send(report) => {
-            drop(shared);
+            let Some(driver) = shared.driver.as_deref() else {
+                return Decision::PassThrough;
+            };
             if driver.send_keyboard(report).is_err() {
                 return Decision::PassThrough;
             }
-            remember_key(&driver, report, usage, event.pressed);
+            commit_key(&mut shared, report, usage, event.pressed);
             Decision::Swallow
         }
     }
-}
-
-fn remember_key(driver: &Arc<Driver>, report: KeyboardReport, usage: u8, pressed: bool) {
-    let undo = {
-        let Some(mut shared) = state() else {
-            return release_keyboard_without_waiting(Some(Arc::clone(driver)));
-        };
-        if shared.keyboard_enabled {
-            commit_key(&mut shared, report, usage, pressed);
-            None
-        } else {
-            Some(Arc::clone(driver))
-        }
-    };
-    release_keyboard_without_waiting(undo);
 }
 
 fn decide_button(shared: &mut Shared, event: ButtonEvent) -> Option<MouseButtons> {
@@ -352,39 +350,26 @@ fn commit_button(shared: &mut Shared, buttons: MouseButtons, event: ButtonEvent)
 }
 
 fn on_button(event: ButtonEvent) -> Decision {
+    if !MOUSE_ENABLED.load(Ordering::Acquire) {
+        return Decision::PassThrough;
+    }
     let Some(mut shared) = state() else {
         return Decision::PassThrough;
     };
-    if !shared.mouse_enabled {
+    if !shared.mouse_enabled || shared.driver.is_none() {
         return Decision::PassThrough;
     }
-    let Some(driver) = shared.driver.clone() else {
-        return Decision::PassThrough;
-    };
     let Some(buttons) = decide_button(&mut shared, event) else {
         return Decision::PassThrough;
     };
-    drop(shared);
+    let Some(driver) = shared.driver.as_deref() else {
+        return Decision::PassThrough;
+    };
     if driver.send_mouse(MouseReport::buttons(buttons)).is_err() {
         return Decision::PassThrough;
     }
-    remember_button(&driver, buttons, event);
+    commit_button(&mut shared, buttons, event);
     Decision::Swallow
-}
-
-fn remember_button(driver: &Arc<Driver>, buttons: MouseButtons, event: ButtonEvent) {
-    let undo = {
-        let Some(mut shared) = state() else {
-            return release_mouse_without_waiting(Some(Arc::clone(driver)));
-        };
-        if shared.mouse_enabled {
-            commit_button(&mut shared, buttons, event);
-            None
-        } else {
-            Some(Arc::clone(driver))
-        }
-    };
-    release_mouse_without_waiting(undo);
 }
 
 #[cfg(test)]
@@ -551,6 +536,59 @@ mod tests {
         click(&mut shared, MouseButtons::LEFT, true);
         assert_eq!(shared.stats.keystrokes, 1);
         assert_eq!(shared.stats.clicks, 1);
+    }
+
+    #[test]
+    fn enabled_flags_follow_keyboard_and_mouse_switches() {
+        let mut shared = session();
+        let _ = apply_keyboard(&mut shared, true);
+        assert!(KEYBOARD_ENABLED.load(Ordering::Acquire));
+        let _ = apply_keyboard(&mut shared, false);
+        assert!(!KEYBOARD_ENABLED.load(Ordering::Acquire));
+
+        let _ = apply_mouse(&mut shared, true);
+        assert!(MOUSE_ENABLED.load(Ordering::Acquire));
+        let _ = apply_mouse(&mut shared, false);
+        assert!(!MOUSE_ENABLED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_failed_repeat_after_release_updates_held_keys_and_expects_release_echo() {
+        let mut shared = session();
+        let KeyOutcome::Send(down) = press(&mut shared, KEY_A, true) else {
+            panic!("the press should have been sent");
+        };
+        echo_of(&mut shared, KEY_A, true);
+
+        let mut release_report = down;
+        release_report.release(KEY_A);
+
+        assert_eq!(
+            apply_repeat_result(
+                &mut shared,
+                KEY_A,
+                release_report,
+                Err(RepeatError::NothingSent),
+            ),
+            Decision::PassThrough
+        );
+        assert!(shared.keyboard.holds(KEY_A));
+        assert!(!shared.echo.take_key(KEY_A, false));
+        assert_eq!(shared.stats.keystrokes, 1);
+
+        assert_eq!(
+            apply_repeat_result(
+                &mut shared,
+                KEY_A,
+                release_report,
+                Err(RepeatError::ReleasedBeforeFailure),
+            ),
+            Decision::PassThrough
+        );
+        assert!(!shared.keyboard.holds(KEY_A));
+        assert!(shared.echo.take_key(KEY_A, false));
+        assert!(!shared.echo.take_key(KEY_A, true));
+        assert_eq!(shared.stats.keystrokes, 1);
     }
 
     struct Keyboard {

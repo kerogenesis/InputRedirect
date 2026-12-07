@@ -55,6 +55,12 @@ impl Drop for DeviceInfoSet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VirtualDeviceId(u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepeatError {
+    NothingSent,
+    ReleasedBeforeFailure,
+}
+
 pub struct Devices {
     core: Option<HANDLE>,
 }
@@ -146,6 +152,23 @@ impl Devices {
     pub fn send_keyboard(&self, report: KeyboardReport) -> std::result::Result<(), IoctlError> {
         let mut bytes = report.to_bytes();
         ioctl::send(self.handle()?, ioctl::SEND_KEYBOARD, &mut bytes, false)
+    }
+
+    pub fn send_keyboard_repeat(
+        &self,
+        release: KeyboardReport,
+        press: KeyboardReport,
+    ) -> std::result::Result<(), RepeatError> {
+        let handle = self.handle().map_err(|_| RepeatError::NothingSent)?;
+        let mut release_bytes = release.to_bytes();
+        if ioctl::send(handle, ioctl::SEND_KEYBOARD, &mut release_bytes, false).is_err() {
+            return Err(RepeatError::NothingSent);
+        }
+        let mut press_bytes = press.to_bytes();
+        if ioctl::send(handle, ioctl::SEND_KEYBOARD, &mut press_bytes, false).is_err() {
+            return Err(RepeatError::ReleasedBeforeFailure);
+        }
+        Ok(())
     }
 
     pub fn send_mouse(&self, report: MouseReport) -> std::result::Result<(), IoctlError> {

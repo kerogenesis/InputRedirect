@@ -9,7 +9,9 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
     VK_RMENU, VK_RSHIFT, VK_RWIN,
@@ -146,6 +148,10 @@ impl Drop for HookThread {
 }
 
 fn run(ready: &Sender<Option<u32>>) {
+    // SAFETY: `GetCurrentThread` returns a pseudo-handle valid on this thread
+    // that does not need closing; higher priority prevents hook timeouts under CPU load.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+
     // SAFETY: the hooks are installed and removed on this thread, and the
     // message loop between the two calls is what keeps them alive.
     unsafe {
