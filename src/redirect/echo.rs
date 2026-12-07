@@ -9,6 +9,7 @@
 //! arrays indexed by the event itself: no hashing, no allocation, no resizing.
 
 use crate::hid::MouseButtons;
+use std::hint::cold_path;
 use std::mem::size_of;
 use std::num::NonZeroU8;
 use std::time::{Duration, Instant};
@@ -168,6 +169,7 @@ fn decrement(slot: &mut Option<Pending>, now: Instant) -> bool {
     // A stale count is dropped whole, and the event that found it is treated as
     // the user's own.
     if pending.expires_at <= now {
+        cold_path();
         *slot = None;
         return false;
     }

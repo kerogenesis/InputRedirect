@@ -4,6 +4,7 @@ mod combo;
 mod echo;
 mod hook;
 
+use std::hint::cold_path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -282,11 +283,15 @@ fn apply_repeat_result(
             Decision::Swallow
         }
         Err(RepeatError::ReleasedBeforeFailure) => {
+            cold_path();
             shared.keyboard = release_report;
             shared.echo.expect_key(usage, false);
             Decision::PassThrough
         }
-        Err(RepeatError::NothingSent) => Decision::PassThrough,
+        Err(RepeatError::NothingSent) => {
+            cold_path();
+            Decision::PassThrough
+        }
     }
 }
 
@@ -320,6 +325,7 @@ fn on_key(event: KeyEvent) -> Decision {
                 return Decision::PassThrough;
             };
             if driver.send_keyboard(report).is_err() {
+                cold_path();
                 return Decision::PassThrough;
             }
             commit_key(&mut shared, report, usage, event.pressed);
@@ -368,6 +374,7 @@ fn on_button(event: ButtonEvent) -> Decision {
         return Decision::PassThrough;
     };
     if driver.send_mouse(MouseReport::buttons(buttons)).is_err() {
+        cold_path();
         return Decision::PassThrough;
     }
     commit_button(&mut shared, buttons, event);
