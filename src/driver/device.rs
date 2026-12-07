@@ -22,7 +22,7 @@ use windows::core::{GUID, PCWSTR};
 use crate::error::{Error, Result};
 use crate::hid::{KeyboardReport, MouseReport};
 
-use super::ioctl::{self, DeviceKind};
+use super::ioctl::{self, DeviceKind, IoctlError};
 use super::wide;
 
 /// Published by the core driver: the endpoint every request goes through.
@@ -102,9 +102,8 @@ impl Devices {
         }
     }
 
-    fn handle(&self) -> Result<HANDLE> {
-        self.core
-            .ok_or_else(|| Error::Device("the connection to the driver is closed".to_owned()))
+    fn handle(&self) -> std::result::Result<HANDLE, IoctlError> {
+        self.core.ok_or(IoctlError::Closed)
     }
 
     pub fn plug_keyboard(&self) -> Result<VirtualDeviceId> {
@@ -136,15 +135,20 @@ impl Devices {
         }
         let handle = self.handle()?;
         let mut request = ioctl::UnplugRequest::new(id.0).as_bytes();
-        ioctl::send(handle, ioctl::UNPLUG_DEVICE, &mut request, true)
+        Ok(ioctl::send(
+            handle,
+            ioctl::UNPLUG_DEVICE,
+            &mut request,
+            true,
+        )?)
     }
 
-    pub fn send_keyboard(&self, report: KeyboardReport) -> Result<()> {
+    pub fn send_keyboard(&self, report: KeyboardReport) -> std::result::Result<(), IoctlError> {
         let mut bytes = report.to_bytes();
         ioctl::send(self.handle()?, ioctl::SEND_KEYBOARD, &mut bytes, false)
     }
 
-    pub fn send_mouse(&self, report: MouseReport) -> Result<()> {
+    pub fn send_mouse(&self, report: MouseReport) -> std::result::Result<(), IoctlError> {
         let mut bytes = report.to_bytes();
         ioctl::send(self.handle()?, ioctl::SEND_MOUSE, &mut bytes, false)
     }

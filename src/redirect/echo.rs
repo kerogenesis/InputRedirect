@@ -8,14 +8,16 @@
 //! Every lookup happens inside a low-level hook, so the counters live in flat
 //! arrays indexed by the event itself: no hashing, no allocation, no resizing.
 
-use std::time::{Duration, Instant};
-
 use crate::hid::MouseButtons;
+use std::mem::size_of;
+use std::num::NonZeroU8;
+use std::time::{Duration, Instant};
 
 /// How many echoes may pile up for one key before the oldest are forgotten. A
 /// backlog can only mean the echo never arrived.
 const MAX_PENDING: u8 = 8;
-
+const ONE: NonZeroU8 = NonZeroU8::new(1).unwrap();
+const _: () = assert!(MAX_PENDING >= 1);
 /// How long an expected echo stays expected. The driver answers in about a
 /// millisecond, and holding on longer would swallow a real key press. The cap
 /// above is not enough on its own: a single lost count would otherwise wait
@@ -31,10 +33,11 @@ const BUTTON_SLOTS: usize = 8 * 2;
 /// The echoes still owed for one key or button, and when they stop counting.
 #[derive(Clone, Copy, Debug)]
 struct Pending {
-    count: u8,
+    count: NonZeroU8,
     expires_at: Instant,
 }
 
+const _: () = assert!(size_of::<Option<Pending>>() == size_of::<Pending>());
 #[derive(Debug)]
 pub struct EchoFilter {
     keys: [Option<Pending>; KEY_SLOTS],
@@ -62,13 +65,22 @@ impl EchoFilter {
 
     /// True when this event is an echo of one of ours, which also consumes it.
     pub fn take_key(&mut self, usage: u8, pressed: bool) -> bool {
-        self.take_key_at(usage, pressed, Instant::now())
+        let index = slot(usage, pressed);
+        if self.keys[index].is_none() {
+            return false;
+        }
+        decrement(&mut self.keys[index], Instant::now())
     }
 
     pub fn take_button(&mut self, button: MouseButtons, pressed: bool) -> bool {
-        self.take_button_at(button, pressed, Instant::now())
+        let Some(index) = button_slot(button, pressed) else {
+            return false;
+        };
+        if self.buttons[index].is_none() {
+            return false;
+        }
+        decrement(&mut self.buttons[index], Instant::now())
     }
-
     /// Forgets everything expected of both devices.
     pub fn clear(&mut self) {
         self.clear_keys();
@@ -79,11 +91,11 @@ impl EchoFilter {
     /// what it was owed: a dropped echo is an event let through as the real
     /// device's.
     pub fn clear_keys(&mut self) {
-        self.keys = [None; KEY_SLOTS];
+        self.keys.fill(None);
     }
 
     pub fn clear_buttons(&mut self) {
-        self.buttons = [None; BUTTON_SLOTS];
+        self.buttons.fill(None);
     }
 
     // The clock is passed in below so the lifetime above can be tested without
@@ -99,10 +111,12 @@ impl EchoFilter {
         }
     }
 
+    #[cfg(test)]
     fn take_key_at(&mut self, usage: u8, pressed: bool, now: Instant) -> bool {
         decrement(&mut self.keys[slot(usage, pressed)], now)
     }
 
+    #[cfg(test)]
     fn take_button_at(&mut self, button: MouseButtons, pressed: bool, now: Instant) -> bool {
         match button_slot(button, pressed) {
             Some(index) => decrement(&mut self.buttons[index], now),
@@ -131,13 +145,19 @@ fn button_slot(button: MouseButtons, pressed: bool) -> Option<usize> {
 /// expected for as long as it repeats.
 fn increment(slot: &mut Option<Pending>, now: Instant) {
     let expires_at = now + ECHO_LIFETIME;
-    let pending = slot.get_or_insert(Pending {
-        count: 0,
-        expires_at,
-    });
-
-    pending.count = pending.count.saturating_add(1).min(MAX_PENDING);
-    pending.expires_at = expires_at;
+    match slot {
+        Some(pending) => {
+            let next = pending.count.get().saturating_add(1).min(MAX_PENDING);
+            pending.count = NonZeroU8::new(next).unwrap_or(ONE);
+            pending.expires_at = expires_at;
+        }
+        None => {
+            *slot = Some(Pending {
+                count: ONE,
+                expires_at,
+            });
+        }
+    }
 }
 
 fn decrement(slot: &mut Option<Pending>, now: Instant) -> bool {
@@ -147,19 +167,16 @@ fn decrement(slot: &mut Option<Pending>, now: Instant) -> bool {
 
     // A stale count is dropped whole, and the event that found it is treated as
     // the user's own.
-    let stale = pending.expires_at <= now;
-    let mut matched = false;
-    if !stale && pending.count > 0 {
-        pending.count -= 1;
-        matched = true;
-    }
-
-    let spent = stale || pending.count == 0;
-    if spent {
+    if pending.expires_at <= now {
         *slot = None;
+        return false;
     }
 
-    matched
+    match NonZeroU8::new(pending.count.get() - 1) {
+        Some(remaining) => pending.count = remaining,
+        None => *slot = None,
+    }
+    true
 }
 
 #[cfg(test)]
@@ -322,5 +339,21 @@ mod tests {
 
         assert!(!filter.take_key(0x04, true));
         assert!(!filter.take_button(MouseButtons::LEFT, true));
+    }
+
+    #[test]
+    fn exhausting_a_saturated_slot_clears_it_back_to_none() {
+        let mut filter = EchoFilter::default();
+        let sent = start();
+        for _ in 0..=MAX_PENDING {
+            filter.expect_key_at(0x04, true, sent);
+        }
+
+        for _ in 0..MAX_PENDING {
+            assert!(filter.take_key_at(0x04, true, sent));
+        }
+
+        assert!(!filter.take_key_at(0x04, true, sent));
+        assert!(filter.keys[slot(0x04, true)].is_none());
     }
 }

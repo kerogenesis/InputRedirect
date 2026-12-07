@@ -5,6 +5,7 @@
 //! offset here would be answered by the kernel with an unhelpful invalid
 //! parameter and nothing else.
 
+use std::fmt;
 use std::mem::{offset_of, size_of};
 
 use bytemuck::{Pod, Zeroable};
@@ -12,7 +13,7 @@ use windows::Wdk::System::IO::NtDeviceIoControlFile;
 use windows::Win32::Foundation::{HANDLE, NTSTATUS};
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
-use crate::error::{Error, Result};
+use crate::error::Error;
 
 pub const PLUG_DEVICE: u32 = 0x002A_2000;
 pub const UNPLUG_DEVICE: u32 = 0x002A_2004;
@@ -174,8 +175,42 @@ pub fn plugged_device_id(payload: &[u8]) -> u32 {
         .map_or(0, u32::from_le_bytes)
 }
 
+/// Non-allocating failure returned by driver IOCTL paths so hook callbacks never allocate on error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IoctlError {
+    Busy,
+    Closed,
+    Refused { code: u32, status: i32 },
+}
+
+impl fmt::Display for IoctlError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => formatter.write_str("the virtual devices are being re-created"),
+            Self::Closed => formatter.write_str("the connection to the driver is closed"),
+            Self::Refused { code, status } => {
+                write!(
+                    formatter,
+                    "the driver refused request {code:#010X} (status {status:#010X})"
+                )
+            }
+        }
+    }
+}
+
+impl From<IoctlError> for Error {
+    fn from(error: IoctlError) -> Self {
+        Self::Device(error.to_string())
+    }
+}
+
 /// Sends one request to the driver.
-pub fn send(handle: HANDLE, code: u32, payload: &mut [u8], expects_output: bool) -> Result<()> {
+pub fn send(
+    handle: HANDLE,
+    code: u32,
+    payload: &mut [u8],
+    expects_output: bool,
+) -> std::result::Result<(), IoctlError> {
     let mut status_block = IO_STATUS_BLOCK::default();
     let input = payload.as_mut_ptr().cast();
     let length = payload.len() as u32;
@@ -201,10 +236,10 @@ pub fn send(handle: HANDLE, code: u32, payload: &mut [u8], expects_output: bool)
     if status.is_ok() {
         Ok(())
     } else {
-        Err(Error::Device(format!(
-            "the driver refused request {code:#010X} (status {:#010X})",
-            status.0
-        )))
+        Err(IoctlError::Refused {
+            code,
+            status: status.0,
+        })
     }
 }
 

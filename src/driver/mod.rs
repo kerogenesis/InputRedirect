@@ -27,6 +27,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use self::device::{Devices, VirtualDeviceId};
+pub use self::ioctl::IoctlError;
 use crate::error::{Error, Result};
 use crate::hid::{KeyboardReport, MouseReport};
 
@@ -299,21 +300,19 @@ impl Driver {
         self.devices.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn connection_now(&self) -> Result<MutexGuard<'_, Devices>> {
+    fn connection_now(&self) -> std::result::Result<MutexGuard<'_, Devices>, IoctlError> {
         match self.devices.try_lock() {
             Ok(devices) => Ok(devices),
             Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => Err(Error::Device(
-                "the virtual devices are being re-created".to_owned(),
-            )),
+            Err(TryLockError::WouldBlock) => Err(IoctlError::Busy),
         }
     }
 
-    pub fn send_keyboard(&self, report: KeyboardReport) -> Result<()> {
+    pub fn send_keyboard(&self, report: KeyboardReport) -> std::result::Result<(), IoctlError> {
         self.connection_now()?.send_keyboard(report)
     }
 
-    pub fn send_mouse(&self, report: MouseReport) -> Result<()> {
+    pub fn send_mouse(&self, report: MouseReport) -> std::result::Result<(), IoctlError> {
         self.connection_now()?.send_mouse(report)
     }
 
@@ -322,11 +321,11 @@ impl Driver {
         let _ = self.send_mouse(MouseReport::EMPTY);
     }
 
-    pub fn release_keyboard_waiting(&self) -> Result<()> {
+    pub fn release_keyboard_waiting(&self) -> std::result::Result<(), IoctlError> {
         self.connection().send_keyboard(KeyboardReport::EMPTY)
     }
 
-    pub fn release_mouse_waiting(&self) -> Result<()> {
+    pub fn release_mouse_waiting(&self) -> std::result::Result<(), IoctlError> {
         self.connection().send_mouse(MouseReport::EMPTY)
     }
 
