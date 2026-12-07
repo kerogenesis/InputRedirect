@@ -86,6 +86,11 @@ impl KeyboardReport {
         self.modifiers.contains(modifier)
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub const fn modifiers(self) -> Modifiers {
+        self.modifiers
+    }
     pub fn clear(&mut self) {
         *self = Self::EMPTY;
     }

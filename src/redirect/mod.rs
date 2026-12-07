@@ -783,7 +783,7 @@ mod tests {
                     "seed {seed}: right ctrl stayed held on the virtual keyboard"
                 );
                 assert!(
-                    !shared.keyboard.holds_modifier(
+                    !shared.keyboard.modifiers().intersects(
                         Modifiers::all() ^ (Modifiers::LEFT_CTRL | Modifiers::RIGHT_CTRL)
                     ),
                     "seed {seed}: a non-ctrl modifier leaked into the virtual keyboard"
