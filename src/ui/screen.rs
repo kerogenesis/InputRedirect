@@ -33,8 +33,7 @@ impl Dashboard {
 #[derive(Default)]
 pub struct Screen {
     message: Option<(Tone, Cow<'static, str>)>,
-    /// The frame the console is showing right now, so an unchanged one can be
-    /// left alone.
+    /// Tracks the last drawn frame so message changes still refresh even if `last_dashboard` matches.
     shown: RefCell<Option<String>>,
     last_dashboard: Cell<Option<Dashboard>>,
     scratch: RefCell<String>,

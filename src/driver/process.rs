@@ -37,7 +37,6 @@ impl Drop for OwnedHandle {
     }
 }
 
-/// Returns true if any running process file name satisfies `wanted` without allocating.
 pub fn any_wide(wanted: impl Fn(&[u16]) -> bool) -> bool {
     let mut matched = false;
     for_each_process(|entry| {
@@ -50,7 +49,6 @@ pub fn any_wide(wanted: impl Fn(&[u16]) -> bool) -> bool {
     matched
 }
 
-/// The ids of the running processes whose file name `wanted` accepts.
 pub fn ids_of_wide(wanted: impl Fn(&[u16]) -> bool) -> Vec<u32> {
     let mut found = Vec::new();
     for_each_process(|entry| {

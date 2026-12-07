@@ -48,7 +48,6 @@ const LAMP_SERVICE: &str = "logi_lamparray_service";
 pub const LAMP_STILL_HOLDING: &str =
     "the Logitech `LampArray` service keeps the virtual bus open and would not stop";
 
-/// How long the watchdog waits between looks.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Whether anything that would block the virtual devices is running: G HUB
@@ -84,7 +83,6 @@ pub fn stop_blockers() -> bool {
     lamp_stopped
 }
 
-/// Stops the blockers again if any of them is back. The watchdog's whole day.
 fn keep_blockers_down() {
     if blockers_running() {
         let _ = stop_blockers();
@@ -191,7 +189,6 @@ fn wait(state: &WatchState) -> bool {
     *watching
 }
 
-/// The running processes that belong to G HUB.
 fn theirs() -> Vec<u32> {
     process::ids_of_wide(is_theirs_wide)
 }

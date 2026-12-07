@@ -125,7 +125,6 @@ impl HookThread {
         }
     }
 
-    /// Asks the hook thread to unhook and stop, and waits for it.
     pub fn stop(&mut self) {
         let Some(handle) = self.handle.take() else {
             return;

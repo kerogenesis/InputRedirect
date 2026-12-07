@@ -55,7 +55,6 @@ impl Default for EchoFilter {
 }
 
 impl EchoFilter {
-    /// Records that we just sent this key through the driver.
     pub fn expect_key(&mut self, usage: u8, pressed: bool) {
         self.expect_key_at(usage, pressed, Instant::now());
     }
@@ -82,7 +81,6 @@ impl EchoFilter {
         }
         decrement(&mut self.buttons[index], Instant::now())
     }
-    /// Forgets everything expected of both devices.
     pub fn clear(&mut self) {
         self.clear_keys();
         self.clear_buttons();

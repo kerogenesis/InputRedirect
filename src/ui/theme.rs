@@ -81,12 +81,10 @@ pub fn title(text: &str) -> String {
     out
 }
 
-/// An indented aside, dimmed so it stays out of the way.
 pub(super) fn write_hint(out: &mut String, text: &str) {
     let _ = write!(out, "    {DIM}{text}{RESET}\r\n");
 }
 
-/// An indented aside, dimmed so it stays out of the way.
 #[must_use]
 pub fn hint(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
@@ -117,7 +115,6 @@ pub(super) fn write_field(out: &mut String, label: &str, value: &str, color: &st
     write_field_args(out, label, format_args!("{value}"), color);
 }
 
-/// "Label               value", without the reader having to count spaces.
 #[cfg(test)]
 #[must_use]
 pub fn field(label: &str, value: &str, color: &str) -> String {
@@ -136,8 +133,6 @@ pub(super) fn write_switch(out: &mut String, key: char, label: &str, on: bool) {
     );
 }
 
-/// A menu entry that is a switch: the state sits in its own column on the
-/// right and is green for as long as the redirect is running.
 #[cfg(test)]
 #[must_use]
 pub fn switch(key: char, label: &str, on: bool) -> String {
@@ -146,12 +141,10 @@ pub fn switch(key: char, label: &str, on: bool) -> String {
     out
 }
 
-/// A menu entry that simply does something.
 pub(super) fn write_action(out: &mut String, key: char, label: &str) {
     let _ = write!(out, "   {BOLD}[{key}]{RESET}  {label}\r\n");
 }
 
-/// A menu entry that simply does something.
 #[cfg(test)]
 #[must_use]
 pub fn action(key: char, label: &str) -> String {

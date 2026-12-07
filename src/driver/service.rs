@@ -17,7 +17,6 @@ pub const BUS: &str = "logi_joy_bus_enum";
 pub const CORE: &str = "logi_joy_xlcore";
 pub const VIRTUAL_HID: &str = "logi_joy_vir_hid";
 
-/// Start order. Stopping walks it backwards.
 const ALL: [&str; 3] = [BUS, CORE, VIRTUAL_HID];
 
 /// How long a service is given to reach the state it was asked for, and how
@@ -26,8 +25,6 @@ const ALL: [&str; 3] = [BUS, CORE, VIRTUAL_HID];
 const TRANSITION_TIMEOUT: Duration = Duration::from_secs(3);
 const TRANSITION_POLL: Duration = Duration::from_millis(50);
 
-/// The SCM states a service can be in, as plain numbers the rest of this file
-/// can match on.
 const STOPPED: u32 = SERVICE_STOPPED.0;
 const START_PENDING: u32 = SERVICE_START_PENDING.0;
 const STOP_PENDING: u32 = SERVICE_STOP_PENDING.0;
@@ -160,7 +157,6 @@ pub fn start_and_wait(name: &str) -> bool {
     wait_for_state(RUNNING, || state(name))
 }
 
-/// Polls a service until it reaches `wanted` or the deadline passes.
 fn wait_for_state(wanted: u32, state: impl FnMut() -> Option<u32>) -> bool {
     wait_until(Instant::now() + TRANSITION_TIMEOUT, wanted, state)
 }
