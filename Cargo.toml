@@ -1,6 +1,6 @@
 [package]
 name = "input-redirect"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 description = "Routes the local keyboard, touchpad and mouse through a signed Logitech HID driver"
