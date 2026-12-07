@@ -168,18 +168,19 @@ impl App {
 
     pub(super) fn dashboard(&self) -> Dashboard {
         let status = self.driver.as_ref().map(|driver| driver.status());
-        let counters = self.engine.as_ref().map(Engine::stats).unwrap_or_default();
+        let engine = self
+            .engine
+            .as_ref()
+            .map(Engine::snapshot)
+            .unwrap_or_default();
         Dashboard {
-            mouse_redirect: self.engine.as_ref().is_some_and(Engine::is_mouse_enabled),
-            keyboard_redirect: self
-                .engine
-                .as_ref()
-                .is_some_and(Engine::is_keyboard_enabled),
+            mouse_redirect: engine.mouse_enabled,
+            keyboard_redirect: engine.keyboard_enabled,
             driver_connected: status.is_some_and(|status| status.connected),
             virtual_keyboard: status.is_some_and(|status| status.virtual_keyboard),
             virtual_mouse: status.is_some_and(|status| status.virtual_mouse),
-            keystrokes: counters.keystrokes,
-            clicks: counters.clicks,
+            keystrokes: engine.stats.keystrokes,
+            clicks: engine.stats.clicks,
         }
     }
 }

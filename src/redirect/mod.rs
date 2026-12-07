@@ -21,6 +21,13 @@ pub struct Stats {
     pub clicks: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub keyboard_enabled: bool,
+    pub mouse_enabled: bool,
+    pub stats: Stats,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Swallow,
@@ -121,18 +128,13 @@ impl Engine {
     }
 
     #[must_use]
-    pub fn is_keyboard_enabled(&self) -> bool {
-        self.read(|shared| shared.keyboard_enabled).unwrap_or(false)
-    }
-
-    #[must_use]
-    pub fn is_mouse_enabled(&self) -> bool {
-        self.read(|shared| shared.mouse_enabled).unwrap_or(false)
-    }
-
-    #[must_use]
-    pub fn stats(&self) -> Stats {
-        self.read(|shared| shared.stats).unwrap_or_default()
+    pub fn snapshot(&self) -> Snapshot {
+        self.read(|shared| Snapshot {
+            keyboard_enabled: shared.keyboard_enabled,
+            mouse_enabled: shared.mouse_enabled,
+            stats: shared.stats,
+        })
+        .unwrap_or_default()
     }
 
     pub fn stop(&self) {

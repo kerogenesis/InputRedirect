@@ -93,7 +93,8 @@ impl App {
         let Some(engine) = self.engine.as_ref() else {
             return;
         };
-        if !engine.is_mouse_enabled() && !engine.is_keyboard_enabled() {
+        let state = engine.snapshot();
+        if !state.mouse_enabled && !state.keyboard_enabled {
             self.screen.say(Tone::Muted, NOTHING_REDIRECTED);
             return;
         }
@@ -107,9 +108,9 @@ impl App {
         };
         let (mouse_was, keyboard_was) = match self.engine.as_ref() {
             Some(engine) => {
-                let switches = (engine.is_mouse_enabled(), engine.is_keyboard_enabled());
+                let state = engine.snapshot();
                 engine.stop();
-                switches
+                (state.mouse_enabled, state.keyboard_enabled)
             }
             None => (false, false),
         };

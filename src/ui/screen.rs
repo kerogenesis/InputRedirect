@@ -4,13 +4,15 @@
 //! in place, so the window never fills up with repeated copies of the status.
 //! The commentary is one line that gets replaced, not a log that grows.
 
-use std::cell::RefCell;
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::fmt::Write as _;
 
 use super::console;
 use super::theme::{self, Tone};
 
 /// Everything the status block and the menu need to know.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dashboard {
     pub mouse_redirect: bool,
     pub keyboard_redirect: bool,
@@ -30,10 +32,12 @@ impl Dashboard {
 /// Owns what the console currently shows.
 #[derive(Default)]
 pub struct Screen {
-    message: Option<(Tone, String)>,
+    message: Option<(Tone, Cow<'static, str>)>,
     /// The frame the console is showing right now, so an unchanged one can be
     /// left alone.
     shown: RefCell<Option<String>>,
+    last_dashboard: Cell<Option<Dashboard>>,
+    scratch: RefCell<String>,
 }
 
 impl Screen {
@@ -43,10 +47,10 @@ impl Screen {
     }
 
     /// Replaces the line under the menu. There is only ever one.
-    pub fn say(&mut self, tone: Tone, message: impl Into<String>) {
+    pub fn say(&mut self, tone: Tone, message: impl Into<Cow<'static, str>>) {
         self.message = Some((tone, message.into()));
+        self.last_dashboard.set(None);
     }
-
     /// The title block. Every full-screen step starts with it.
     pub fn banner(&self) {
         self.forget_what_is_shown();
@@ -93,131 +97,143 @@ impl Screen {
     /// most of those visits change nothing. Writing the same frame again would
     /// give the console a chance to flicker for no reason.
     pub fn draw(&self, dashboard: Dashboard) {
-        let frame = self.frame(dashboard);
+        self.sync_frame(dashboard, |frame| {
+            console::show_cursor(false);
+            console::write_frame(frame);
+            console::show_cursor(true);
+        });
+    }
 
-        if self.shown.borrow().as_deref() == Some(frame.as_str()) {
+    fn sync_frame(&self, dashboard: Dashboard, mut present: impl FnMut(&str)) {
+        if self.last_dashboard.get() == Some(dashboard) && self.shown.borrow().is_some() {
             return;
         }
 
-        console::show_cursor(false);
-        console::write_frame(&frame);
-        console::show_cursor(true);
+        let mut next = self.scratch.borrow_mut();
+        self.write_frame(&mut next, dashboard);
 
-        self.shown.replace(Some(frame));
+        let unchanged = self.shown.borrow().as_deref() == Some(next.as_str());
+        if !unchanged {
+            present(&next);
+            let mut shown = self.shown.borrow_mut();
+            match shown.as_mut() {
+                Some(previous) => previous.clone_from(&next),
+                None => *shown = Some(next.clone()),
+            }
+        }
+        self.last_dashboard.set(Some(dashboard));
     }
 
     /// Anything written outside `draw` moves the cursor, so what is remembered
     /// no longer describes the window.
     fn forget_what_is_shown(&self) {
         self.shown.replace(None);
+        self.last_dashboard.set(None);
     }
 
     /// The frame as text. Keeping this apart from writing it is what lets the
     /// tests below check the layout without a console.
+    #[cfg(test)]
     fn frame(&self, dashboard: Dashboard) -> String {
         let mut frame = String::with_capacity(2048);
-
-        frame.push_str(theme::ERASE_BELOW);
-        frame.push_str(theme::BLANK);
-        frame.push_str(&theme::title(theme::TITLE));
-        frame.push_str(&theme::hint(theme::SUBTITLE));
-        frame.push_str(theme::BLANK);
-        frame.push_str(&status(dashboard));
-        frame.push_str(&menu(dashboard));
-        frame.push_str(theme::BLANK);
-        frame.push_str(&self.message_line());
-        frame.push_str("   Your choice: ");
-
+        self.write_frame(&mut frame, dashboard);
         frame
     }
 
-    fn message_line(&self) -> String {
+    fn write_frame(&self, frame: &mut String, dashboard: Dashboard) {
+        frame.clear();
+        if frame.capacity() < 2048 {
+            frame.reserve(2048 - frame.capacity());
+        }
+
+        frame.push_str(theme::ERASE_BELOW);
+        frame.push_str(theme::BLANK);
+        theme::write_title(frame, theme::TITLE);
+        theme::write_hint(frame, theme::SUBTITLE);
+        frame.push_str(theme::BLANK);
+        write_status(frame, dashboard);
+        write_menu(frame, dashboard);
+        frame.push_str(theme::BLANK);
+        self.write_message_line(frame);
+        frame.push_str("   Your choice: ");
+    }
+
+    fn write_message_line(&self, out: &mut String) {
         match &self.message {
             Some((tone, message)) => {
-                format!("   {}{message}{}\r\n", tone.color(), theme::RESET)
+                let _ = write!(out, "   {}{message}{}\r\n", tone.color(), theme::RESET);
             }
-            None => theme::BLANK.to_owned(),
+            None => out.push_str(theme::BLANK),
         }
     }
 }
 
-fn status(dashboard: Dashboard) -> String {
-    let mut text = theme::rule();
+fn write_status(out: &mut String, dashboard: Dashboard) {
+    out.push_str(theme::RULE_LINE);
 
-    text.push_str(&redirect_field("Mouse buttons", dashboard.mouse_redirect));
-    text.push_str(&redirect_field("Keyboard", dashboard.keyboard_redirect));
+    write_redirect_field(out, "Mouse buttons", dashboard.mouse_redirect);
+    write_redirect_field(out, "Keyboard", dashboard.keyboard_redirect);
 
     let color = if dashboard.driver_connected && dashboard.devices_ready() {
         theme::GREEN
     } else {
         theme::YELLOW
     };
-    text.push_str(&theme::field("Driver", &driver_state(dashboard), color));
+    let state = if dashboard.driver_connected {
+        "connected"
+    } else {
+        "not responding"
+    };
+    let suffix = match (dashboard.virtual_keyboard, dashboard.virtual_mouse) {
+        (true, true) => "",
+        (true, false) => ", virtual mouse missing",
+        (false, true) => ", virtual keyboard missing",
+        (false, false) => ", virtual devices missing",
+    };
+    theme::write_field_args(out, "Driver", format_args!("{state}{suffix}"), color);
 
-    let sent = format!(
-        "{} keystrokes, {} clicks",
-        dashboard.keystrokes, dashboard.clicks
+    theme::write_field_args(
+        out,
+        "Sent through driver",
+        format_args!(
+            "{} keystrokes, {} clicks",
+            dashboard.keystrokes, dashboard.clicks
+        ),
+        theme::DIM,
     );
-    text.push_str(&theme::field("Sent through driver", &sent, theme::DIM));
-    text.push_str(&theme::rule());
-
-    text
+    out.push_str(theme::RULE_LINE);
 }
 
 /// A redirect is either running or it is not, and the colour says which.
-fn redirect_field(label: &str, redirected: bool) -> String {
+fn write_redirect_field(out: &mut String, label: &str, redirected: bool) {
     let (value, color) = if redirected {
         ("redirected", theme::GREEN)
     } else {
         ("normal", theme::DIM)
     };
 
-    theme::field(label, value, color)
+    theme::write_field(out, label, value, color);
 }
 
-/// Says what is wrong as well as what is right: a connected driver with no
-/// virtual devices behind it looks fine but cannot do anything.
-fn driver_state(dashboard: Dashboard) -> String {
-    let mut state = if dashboard.driver_connected {
-        "connected".to_owned()
-    } else {
-        "not responding".to_owned()
-    };
+fn write_menu(out: &mut String, dashboard: Dashboard) {
+    out.push_str(theme::BLANK);
 
-    match (dashboard.virtual_keyboard, dashboard.virtual_mouse) {
-        (true, true) => {}
-        (true, false) => state.push_str(", virtual mouse missing"),
-        (false, true) => state.push_str(", virtual keyboard missing"),
-        (false, false) => state.push_str(", virtual devices missing"),
-    }
-
-    state
-}
-
-fn menu(dashboard: Dashboard) -> String {
-    let mut text = theme::BLANK.to_owned();
-
-    text.push_str(&theme::switch(
+    theme::write_switch(
+        out,
         '1',
         "redirect mouse / touchpad",
         dashboard.mouse_redirect,
-    ));
-    text.push_str(&theme::switch(
-        '2',
-        "redirect keyboard",
-        dashboard.keyboard_redirect,
-    ));
-    text.push_str(&theme::action('3', "stop everything"));
-    text.push_str(&theme::action('4', "re-create virtual devices"));
-    text.push_str(&theme::action('R', "remove driver"));
-    text.push_str(&theme::action('Q', "quit"));
+    );
+    theme::write_switch(out, '2', "redirect keyboard", dashboard.keyboard_redirect);
+    theme::write_action(out, '3', "stop everything");
+    theme::write_action(out, '4', "re-create virtual devices");
+    theme::write_action(out, 'R', "remove driver");
+    theme::write_action(out, 'Q', "quit");
 
-    text.push_str(theme::BLANK);
+    out.push_str(theme::BLANK);
     for note in NOTES {
-        text.push_str(&theme::hint(note));
+        theme::write_hint(out, note);
     }
-
-    text
 }
 
 /// The four things worth knowing that the menu itself cannot say.
@@ -378,5 +394,24 @@ mod tests {
         screen.forget_what_is_shown();
 
         assert!(screen.shown.borrow().is_none());
+        assert!(screen.last_dashboard.get().is_none());
+    }
+
+    #[test]
+    fn unchanged_dashboard_skips_redraw_until_message_or_reset() {
+        let mut screen = Screen::new();
+        let mut draws = 0;
+
+        screen.sync_frame(running(), |_| draws += 1);
+        screen.sync_frame(running(), |_| draws += 1);
+        assert_eq!(draws, 1);
+
+        screen.say(Tone::Done, "updated");
+        screen.sync_frame(running(), |_| draws += 1);
+        assert_eq!(draws, 2);
+
+        screen.forget_what_is_shown();
+        screen.sync_frame(running(), |_| draws += 1);
+        assert_eq!(draws, 3);
     }
 }
