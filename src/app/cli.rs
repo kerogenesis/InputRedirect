@@ -1,12 +1,4 @@
-//! Reading what the command line asks for.
-//!
-//! With no arguments `InputRedirect` shows its menu as it always has. Given
-//! `--mouse` / `-m`, `--keyboard` / `-k`, or both, it switches those redirects
-//! on at once and stays out of the way: no menu is drawn, one green line says
-//! what is running, and closing the window or pressing Ctrl+C switches
-//! everything back, exactly as the menu does. `--remove-driver` / `-r` takes
-//! the driver back out - the same flow the menu's `R` runs - and `--help` /
-//! `-h` lists the flags and exits.
+//! Command-line requests and usage text.
 
 use crate::error::{Error, Result};
 
@@ -15,9 +7,7 @@ const KEYBOARD_FLAGS: [&str; 2] = ["--keyboard", "-k"];
 const REMOVE_FLAGS: [&str; 2] = ["--remove-driver", "-r"];
 const HELP_FLAGS: [&str; 2] = ["--help", "-h"];
 
-/// The usage text `--help` prints. It is shown before the console is prepared
-/// for drawing, so it carries no colour or glyphs: just the flags and what
-/// each one does.
+/// Plain text because `--help` runs before console setup.
 pub const HELP: &str = "\
 InputRedirect - send your typing and your clicks through the real signed driver.
 

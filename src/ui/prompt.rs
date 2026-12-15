@@ -57,7 +57,7 @@ pub fn wait_for_command(timeout_ms: u32) -> MenuKey {
     }
 }
 
-/// Asks a yes or no question. Anything that is not "yes" means no.
+/// Waits for Y or N. Escape and a closed console cancel.
 pub fn confirm() -> bool {
     console::flush_input();
 

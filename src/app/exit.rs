@@ -1,14 +1,5 @@
-//! Leaving the machine the way it was found, however the program ends.
-//!
-//! Quitting from the menu unwinds properly and every destructor runs. Closing
-//! the window does not: Windows sends a control event and then terminates the
-//! process, so the cleanup has to happen inside the handler, in the few
-//! seconds granted before that.
-//!
-//! Which control event it is decides what the handler answers, and the two
-//! cases are opposites. After a close, a logoff or a shutdown the process is
-//! taken away whatever we say. After Ctrl+C or Ctrl+Break it is not: there the
-//! answer is what decides whether the process ends at all.
+//! Normal exit and console events share cleanup. Windows can terminate the
+//! process without running destructors once the console handler returns.
 
 use std::panic::catch_unwind;
 use std::sync::{Once, mpsc};
@@ -36,8 +27,7 @@ pub fn watch_for_close() -> Result<()> {
     unsafe { SetConsoleCtrlHandler(Some(on_console_event), true) }.map_err(Error::ConsoleHandler)
 }
 
-/// Switches the redirects off, parks the virtual devices and gives the console
-/// back. Safe to call from any thread and any number of times.
+/// Parks the devices, stops the watchdog and releases the console once.
 pub fn clean_up() {
     finish_session(
         &CLEANUP,
@@ -83,14 +73,6 @@ fn close_from_windows() {
     }
 }
 
-/// Windows calls this on a thread of its own while the window is closing.
-///
-/// The answer is not the same for every event. Windows ends the process itself
-/// after a close, a logoff or a shutdown, so saying "handled" there only means
-/// "the cleanup is done". Ctrl+C and Ctrl+Break are different: saying "handled"
-/// is exactly what stops the default handler from ending the process, and the
-/// program would then carry on with its devices unplugged and its driver given
-/// away - showing a menu that no longer does anything, and refusing to stop.
 unsafe extern "system" fn on_console_event(event: u32) -> BOOL {
     let ends_the_process = matches!(
         event,
@@ -102,12 +84,11 @@ unsafe extern "system" fn on_console_event(event: u32) -> BOOL {
         return BOOL::from(false);
     }
 
-    // A panic here would abort the process on the spot and undo the very thing
-    // this handler exists for.
+    // Unwinding across the system callback would abort the process.
     let _ = catch_unwind(close_from_windows);
 
-    // False for an interrupt, so the default handler takes the process away as
-    // the user asked.
+    // Windows ends the process after close, logoff or shutdown. For Ctrl+C and
+    // Ctrl+Break, return false so the default handler ends it instead.
     BOOL::from(ends_the_process)
 }
 

@@ -1,10 +1,4 @@
-//! Talking to the Windows console itself.
-//!
-//! Three things have to be arranged before anything is drawn: the code page,
-//! so a check mark does not arrive as a question mark; escape sequence
-//! processing, so colours work at all; and the cursor, which is shown only
-//! where the user is expected to answer. All of them are put back the way they
-//! were when the program leaves.
+//! Windows console setup, drawing and best-effort restoration.
 
 use std::io::{Write, stdout};
 use std::sync::OnceLock;
@@ -20,9 +14,7 @@ use windows::core::BOOL;
 
 const UTF8: u32 = 65001;
 
-/// The console attributes `claim_console` changes, remembered so the console is
-/// handed back exactly as it was found. Each is optional because the call that
-/// reads it can fail, and what could not be read must not be written back.
+/// Mode and cursor visibility are optional because their queries can fail independently.
 struct Original {
     code_page: u32,
     mode: Option<CONSOLE_MODE>,
@@ -64,9 +56,7 @@ pub fn claim_console() {
     show_cursor(false);
 }
 
-/// Gives the console back to whoever started the program, in the state it was
-/// found: the code page, the mode and the cursor are each put back, so running
-/// from an existing terminal leaves no trace of the program having drawn to it.
+/// Restores saved settings only if this process claimed the console.
 pub fn release_console() {
     restore_console(ORIGINAL.get(), write_text);
 }
