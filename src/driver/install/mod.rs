@@ -3,7 +3,7 @@
 mod store;
 
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
@@ -93,17 +93,8 @@ pub fn replace(drivers: &Path) -> Result<()> {
     service::stop_all();
     let mut outcome = InstallOutcome::Completed;
     for published_name in published_driver_infs()? {
-        let output = pnputil(["/delete-driver", &published_name, "/uninstall", "/force"])?;
-        let code = output.status.code().unwrap_or(-1);
-        match code {
-            0 => {}
-            RESTART_TO_FINISH => outcome = InstallOutcome::RestartRequired,
-            _ => {
-                return Err(Error::Install(format!(
-                    "{published_name} could not be replaced (code {code}){}",
-                    format_open_holders()
-                )));
-            }
+        if delete_package(&published_name, Removal::Replace)? == InstallOutcome::RestartRequired {
+            outcome = InstallOutcome::RestartRequired;
         }
     }
     if add_packages(drivers)? == InstallOutcome::RestartRequired {
@@ -298,16 +289,30 @@ pub fn uninstall() -> Result<()> {
         ));
     }
     for published_name in published {
-        let output = pnputil(["/delete-driver", &published_name, "/uninstall", "/force"])?;
-        let code = output.status.code().unwrap_or(-1);
-        if code != 0 && code != RESTART_TO_FINISH {
-            return Err(Error::Uninstall(format!(
-                "{published_name} could not be removed (code {code}){}",
-                format_open_holders()
-            )));
-        }
+        delete_package(&published_name, Removal::Uninstall)?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Removal {
+    Replace,
+    Uninstall,
+}
+
+fn delete_package(name: &str, reason: Removal) -> Result<InstallOutcome> {
+    let output = pnputil(["/delete-driver", name, "/uninstall", "/force"])?;
+    package_outcome(output.status).map_err(|code| {
+        let holders = format_open_holders();
+        match reason {
+            Removal::Replace => Error::Install(format!(
+                "{name} could not be replaced (code {code}){holders}"
+            )),
+            Removal::Uninstall => Error::Uninstall(format!(
+                "{name} could not be removed (code {code}){holders}"
+            )),
+        }
+    })
 }
 
 fn format_open_holders() -> String {
@@ -340,12 +345,18 @@ fn published_driver_infs() -> Result<Vec<String>> {
 fn add_package(path: &Path) -> Result<InstallOutcome> {
     let path = path.display().to_string();
     let output = pnputil(["/add-driver", &path, "/install"])?;
-    match output.status.code().unwrap_or(-1) {
+    package_outcome(output.status).map_err(|code| {
+        Error::Install(format!(
+            "the package could not be added to the system (code {code})"
+        ))
+    })
+}
+
+fn package_outcome(status: ExitStatus) -> std::result::Result<InstallOutcome, i32> {
+    match status.code().unwrap_or(-1) {
         0 => Ok(InstallOutcome::Completed),
         RESTART_TO_FINISH => Ok(InstallOutcome::RestartRequired),
-        code => Err(Error::Install(format!(
-            "the package could not be added to the system (code {code})"
-        ))),
+        code => Err(code),
     }
 }
 
@@ -537,6 +548,7 @@ fn for_each_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::process::ExitStatusExt;
 
     const LISTING: &str = "Microsoft PnP Utility\n\nPublished Name:     oem49.inf\nOriginal Name:      logi_joy_bus_enum.inf\nProvider Name:      Logitech\nClass Name:         System devices\nDriver Version:     09/02/2022 2022.3.0.2\n\nPublished Name:     oem50.inf\nOriginal Name:      logi_joy_vir_hid.inf\nProvider Name:      Logitech\nClass Name:         HIDClass\n\nPublished Name:     oem12.inf\nOriginal Name:      nvidia_display.inf\nProvider Name:      NVIDIA\nClass Name:         Display\n";
 
@@ -549,10 +561,18 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_enumeration_cannot_supply_packages_for_removal() {
-        use std::os::windows::process::ExitStatusExt;
-        use std::process::ExitStatus;
+    fn a_package_can_require_a_restart_without_failing() {
+        let completed = package_outcome(ExitStatus::from_raw(0));
+        let pending = package_outcome(ExitStatus::from_raw(3010));
+        let failed = package_outcome(ExitStatus::from_raw(5));
 
+        assert_eq!(completed, Ok(InstallOutcome::Completed));
+        assert_eq!(pending, Ok(InstallOutcome::RestartRequired));
+        assert_eq!(failed, Err(5));
+    }
+
+    #[test]
+    fn a_failed_enumeration_cannot_supply_packages_for_removal() {
         let output = Output {
             status: ExitStatus::from_raw(1),
             stdout: LISTING.as_bytes().to_vec(),
