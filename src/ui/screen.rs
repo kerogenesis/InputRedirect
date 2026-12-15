@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 
 use super::console;
 use super::theme::{self, Tone};
@@ -70,9 +70,12 @@ impl Screen {
     }
 
     /// A line that scrolls past, used while something is being set up.
-    pub fn print_status(&self, tone: Tone, message: &str) {
+    pub fn print_status(&self, tone: Tone, message: impl Display) {
         self.forget_what_is_shown();
-        console::write_text(&theme::line(tone, message));
+        let mut line = self.scratch.borrow_mut();
+        line.clear();
+        theme::write_line(&mut line, tone, message);
+        console::write_text(&line);
     }
 
     pub fn print_hint(&self, text: &str) {

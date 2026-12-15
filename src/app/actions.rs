@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::driver::{self, Step};
+use crate::error::Error;
 use crate::ui::{self, Tone};
 
 use super::{App, Outcome};
@@ -120,7 +121,7 @@ impl App {
         self.screen.print_status(Tone::Working, RECREATING);
         let screen = &self.screen;
         let result = driver.recreate_virtual_devices(|step: Step| {
-            screen.print_status(Tone::Working, &step.to_string());
+            screen.print_status(Tone::Working, step);
         });
 
         match result {
@@ -181,7 +182,7 @@ impl App {
 
         match result {
             Ok(()) => Some(self.finish_removal()),
-            Err(error) => Some(self.removal_failed(&error.to_string())),
+            Err(error) => Some(self.removal_failed(&error)),
         }
     }
 
@@ -197,7 +198,7 @@ impl App {
         ui::confirm()
     }
 
-    fn removal_failed(&mut self, reason: &str) -> Outcome {
+    fn removal_failed(&mut self, reason: &Error) -> Outcome {
         self.screen.print_status(Tone::Failure, reason);
         self.screen.print_blank();
         self.screen.print_hint(TRY_AGAIN);
@@ -213,7 +214,7 @@ impl App {
         if let Err(error) = driver::mark_restart_pending() {
             self.screen.print_status(
                 Tone::Warning,
-                &format!("Could not save the pending restart: {error}"),
+                format_args!("Could not save the pending restart: {error}"),
             );
         }
         self.screen.print_blank();

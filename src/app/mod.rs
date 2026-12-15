@@ -140,7 +140,7 @@ impl App {
             } else {
                 Tone::Done
             };
-            screen.print_status(tone, &step.to_string());
+            screen.print_status(tone, step);
         })?;
 
         let driver = Arc::new(driver);

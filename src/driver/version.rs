@@ -171,14 +171,14 @@ mod tests {
     }
 
     #[test]
-    fn a_mismatch_carries_the_build_on_the_machine_and_the_one_we_speak_to() {
+    fn the_replacement_message_distinguishes_the_installed_and_bundled_versions() {
         let mismatch = Mismatch {
             installed: Version::from_words(0x07e8_0001, 0),
             ours: Version::from_words(OURS.0, OURS.1),
         };
 
-        assert_eq!(mismatch.installed.to_string(), "2024.1.0.0");
-        assert_eq!(mismatch.ours.to_string(), "2021.1.1365.0");
+        let message = crate::driver::Step::ReplacingDriver(mismatch).to_string();
+        assert!(message.contains("version 2024.1.0.0, with the 2021.1.1365.0"));
     }
 
     #[test]

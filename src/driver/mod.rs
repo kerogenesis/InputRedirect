@@ -24,7 +24,6 @@ pub use reboot::{
     clear_restart_pending, is_restart_pending, mark_restart_pending, request_restart,
 };
 
-use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::os::windows::ffi::OsStrExt;
@@ -63,31 +62,29 @@ pub enum Step {
 
 impl fmt::Display for Step {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text: Cow<'static, str> = match self {
-            Self::PreparingFiles => "Preparing the driver files".into(),
+        let text = match self {
+            Self::PreparingFiles => "Preparing the driver files",
             Self::ClosingLogitechSoftware => {
-                "Closing Logitech software that would block the virtual devices".into()
+                "Closing Logitech software that would block the virtual devices"
             }
-            Self::InstallingDriver => {
-                "Installing the Logitech driver, this only happens once".into()
+            Self::InstallingDriver => "Installing the Logitech driver, this only happens once",
+            Self::ReplacingDriver(mismatch) => {
+                return write!(
+                    formatter,
+                    "Replacing the installed Logitech driver, version {}, with the {} this program \
+                     speaks to",
+                    mismatch.installed, mismatch.ours
+                );
             }
-            Self::ReplacingDriver(mismatch) => format!(
-                "Replacing the installed Logitech driver, version {}, with the {} this program \
-                 speaks to",
-                mismatch.installed, mismatch.ours
-            )
-            .into(),
-            Self::DriverReady => "Logitech driver is installed and up to date".into(),
-            Self::CleaningPreviousSession => {
-                "Cleaned up devices left behind by a previous session".into()
-            }
-            Self::RebuildingBus => "Rebuilding the virtual bus, this takes a few seconds".into(),
-            Self::CreatingVirtualDevices => "Creating the virtual keyboard and mouse".into(),
-            Self::KeyboardReady => "Virtual keyboard is in place".into(),
-            Self::MouseReady => "Virtual mouse is in place".into(),
-            Self::Connected => "Connected to the driver".into(),
+            Self::DriverReady => "Logitech driver is installed and up to date",
+            Self::CleaningPreviousSession => "Cleaned up devices left behind by a previous session",
+            Self::RebuildingBus => "Rebuilding the virtual bus, this takes a few seconds",
+            Self::CreatingVirtualDevices => "Creating the virtual keyboard and mouse",
+            Self::KeyboardReady => "Virtual keyboard is in place",
+            Self::MouseReady => "Virtual mouse is in place",
+            Self::Connected => "Connected to the driver",
         };
-        formatter.write_str(&text)
+        formatter.write_str(text)
     }
 }
 

@@ -92,10 +92,8 @@ pub fn hint(text: &str) -> String {
     out
 }
 
-/// A line of commentary: a coloured glyph and the sentence next to it.
-#[must_use]
-pub fn line(tone: Tone, message: &str) -> String {
-    format!("  {}{}{RESET} {message}\r\n", tone.color(), tone.glyph())
+pub(super) fn write_line(out: &mut String, tone: Tone, message: impl fmt::Display) {
+    let _ = write!(out, "  {}{}{RESET} {message}\r\n", tone.color(), tone.glyph());
 }
 
 pub(super) fn write_field_args(
