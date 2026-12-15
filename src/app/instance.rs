@@ -5,13 +5,13 @@
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::core::HSTRING;
+use windows::core::{PCWSTR, w};
 
 use crate::error::{Error, Result};
 
 /// A name in the global namespace, so a second copy is noticed even when it
 /// runs in another session.
-const CLAIM: &str = r"Global\InputRedirect.SingleInstance";
+const CLAIM: PCWSTR = w!(r"Global\InputRedirect.SingleInstance");
 
 /// Held for as long as this copy runs.
 pub struct SingleInstance {
@@ -21,11 +21,10 @@ pub struct SingleInstance {
 impl SingleInstance {
     /// Claims the name, or reports that somebody else already holds it.
     pub fn claim() -> Result<Self> {
-        let name = HSTRING::from(CLAIM);
-        // SAFETY: name lives through both calls. Drop closes each successful
-        // handle, including one opened on an existing mutex.
+        // SAFETY: CLAIM is a static NUL-terminated name. Drop closes the handle
+        // even when the mutex already exists.
         let (claim, status) = unsafe {
-            let handle = CreateMutexW(None, true, &name).map_err(Error::Instance)?;
+            let handle = CreateMutexW(None, true, CLAIM).map_err(Error::Instance)?;
             (Self { claim: handle }, GetLastError())
         };
         if status == ERROR_ALREADY_EXISTS {

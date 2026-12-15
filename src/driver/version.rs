@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
-use super::{system_directory, wide, wide_path};
+use super::{system_directory, wide_path};
 
 /// The three binaries the package installs.
 ///
@@ -88,7 +88,6 @@ impl Version {
     /// carries no version at all.
     fn of(file: &Path) -> Option<Self> {
         let path = wide_path(file);
-        let root = wide(r"\");
 
         // The length Windows reports back is in bytes, and it is taken in bytes
         // here as well: what is behind the pointer is only a version block if
@@ -112,7 +111,7 @@ impl Version {
             let mut length = 0u32;
             let found = VerQueryValueW(
                 block.as_ptr().cast(),
-                PCWSTR(root.as_ptr()),
+                w!(r"\"),
                 &mut fixed,
                 &mut length,
             );

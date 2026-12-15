@@ -16,16 +16,14 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
     SetupDiRemoveDevice, SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
 use crate::error::{Error, Result};
 
 use super::device::DeviceInfoSet;
-use super::{
-    eq_ascii_ignore_case_wide, holders, process, service, system32, version, wide, wide_path,
-};
+use super::{eq_ascii_ignore_case_wide, holders, process, service, system32, version, wide_path};
 
-const ROOT_HARDWARE_ID: &str = r"root\LGHUBVirtualBus";
+windows_string!(ROOT_HARDWARE_ID, ROOT_HARDWARE_ID_WIDE, r"root\LGHUBVirtualBus");
 const SYSTEM_DEVICE_CLASS: windows::core::GUID =
     windows::core::GUID::from_u128(0x4d36_e97d_e325_11ce_bfc1_0800_2be1_0318);
 
@@ -138,13 +136,12 @@ fn bind_root_device_with(drivers: &Path, exists: bool) -> Result<InstallOutcome>
         create_root_device()?;
     }
     let inf = wide_path(&drivers.join(BUS_PACKAGE));
-    let hardware_id = wide(ROOT_HARDWARE_ID);
     let mut reboot_required = windows::core::BOOL::from(false);
     // SAFETY: both strings are null terminated and outlive the call.
     unsafe {
         UpdateDriverForPlugAndPlayDevicesW(
             None,
-            PCWSTR(hardware_id.as_ptr()),
+            ROOT_HARDWARE_ID_WIDE,
             PCWSTR(inf.as_ptr()),
             INSTALLFLAG_FORCE,
             Some(&mut reboot_required),
@@ -166,7 +163,7 @@ pub fn remove_root_device() -> usize {
     let mut removed = 0usize;
     for_each_device(
         Some(&SYSTEM_DEVICE_CLASS),
-        "ROOT",
+        w!("ROOT"),
         DIGCF_ALLCLASSES,
         |set, info| {
             if !has_hardware_id(set, info, ROOT_HARDWARE_ID) {
@@ -184,12 +181,19 @@ pub fn remove_root_device() -> usize {
     removed
 }
 
+// SPDRP_HARDWAREID is REG_MULTI_SZ: terminate both the ID and the list.
+fn root_hardware_ids() -> [u16; ROOT_HARDWARE_ID.len() + 2] {
+    let mut ids = [0; ROOT_HARDWARE_ID.len() + 2];
+    for (slot, unit) in ids.iter_mut().zip(ROOT_HARDWARE_ID.encode_utf16()) {
+        *slot = unit;
+    }
+    ids
+}
+
 fn create_root_device() -> Result<()> {
-    let name = wide("LGHUBVirtualBus");
-    let mut hardware_id = wide(ROOT_HARDWARE_ID);
-    hardware_id.push(0);
-    // SAFETY: the property buffer is described with its real length in bytes,
-    // and the set is destroyed wherever this scope ends.
+    let ids = root_hardware_ids();
+    // SAFETY: the static name and property bytes outlive the calls, info belongs
+    // to the set, and DeviceInfoSet destroys the set on every return path.
     unsafe {
         let set = DeviceInfoSet::new(
             SetupDiCreateDeviceInfoList(Some(&SYSTEM_DEVICE_CLASS), None)
@@ -201,7 +205,7 @@ fn create_root_device() -> Result<()> {
         };
         SetupDiCreateDeviceInfoW(
             set.handle(),
-            PCWSTR(name.as_ptr()),
+            w!("LGHUBVirtualBus"),
             &SYSTEM_DEVICE_CLASS,
             PCWSTR::null(),
             None,
@@ -209,10 +213,13 @@ fn create_root_device() -> Result<()> {
             Some(&mut info),
         )
         .map_err(|error| Error::Install(format!("device node: {error}")))?;
-        let bytes =
-            std::slice::from_raw_parts(hardware_id.as_ptr().cast::<u8>(), hardware_id.len() * 2);
-        SetupDiSetDeviceRegistryPropertyW(set.handle(), &mut info, SPDRP_HARDWAREID, Some(bytes))
-            .map_err(|error| Error::Install(format!("hardware id: {error}")))?;
+        SetupDiSetDeviceRegistryPropertyW(
+            set.handle(),
+            &mut info,
+            SPDRP_HARDWAREID,
+            Some(bytemuck::cast_slice(&ids)),
+        )
+        .map_err(|error| Error::Install(format!("hardware id: {error}")))?;
         SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set.handle(), Some(&info))
             .map_err(|error| Error::Install(format!("device registration: {error}")))
     }
@@ -256,7 +263,7 @@ fn visit_leftover_devices(action: Leftovers) -> usize {
         Leftovers::Count => DIGCF_ALLCLASSES | DIGCF_PRESENT,
         Leftovers::Remove => DIGCF_ALLCLASSES,
     };
-    for enumerator in ["HID", "LGHUBDEVICE"] {
+    for enumerator in [w!("HID"), w!("LGHUBDEVICE")] {
         for_each_device(None, enumerator, scope, |set, info| {
             if !is_virtual_hid_device(set, info) {
                 return VisitStep::Next;
@@ -497,7 +504,7 @@ fn count_devices(hardware_id: &str) -> usize {
     let mut found = 0usize;
     for_each_device(
         Some(&SYSTEM_DEVICE_CLASS),
-        "ROOT",
+        w!("ROOT"),
         DIGCF_PRESENT,
         |set, info| {
             if has_hardware_id(set, info, hardware_id) {
@@ -516,19 +523,14 @@ enum VisitStep {
 
 fn for_each_device(
     class: Option<&windows::core::GUID>,
-    enumerator: &str,
+    enumerator: PCWSTR,
     flags: SETUP_DI_GET_CLASS_DEVS_FLAGS,
     mut visit: impl FnMut(HDEVINFO, &mut SP_DEVINFO_DATA) -> VisitStep,
 ) {
-    let enumerator = wide(enumerator);
-    // SAFETY: `enumerator` outlives the call and `DeviceInfoSet` destroys `set` on exit.
+    // SAFETY: all callers pass static w! literals. The class reference lives
+    // through the call and DeviceInfoSet owns the returned set.
     let Ok(set) = (unsafe {
-        SetupDiGetClassDevsW(
-            class.map(std::ptr::from_ref),
-            PCWSTR(enumerator.as_ptr()),
-            None,
-            flags,
-        )
+        SetupDiGetClassDevsW(class.map(std::ptr::from_ref), enumerator, None, flags)
     }) else {
         return;
     };
@@ -618,6 +620,12 @@ mod tests {
             InstallOutcome::RestartRequired,
         );
         assert!(answer.is_ok());
+    }
+
+    #[test]
+    fn the_root_hardware_id_property_terminates_both_the_id_and_the_list() {
+        let expected: Vec<_> = "root\\LGHUBVirtualBus\0\0".encode_utf16().collect();
+        assert_eq!(root_hardware_ids().as_slice(), expected);
     }
 
     #[test]
