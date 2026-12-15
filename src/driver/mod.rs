@@ -307,7 +307,7 @@ impl Driver {
     }
 
     fn unplug_virtual_devices(&self) -> UnplugFailures {
-        let mut names = Vec::new();
+        let mut failures = UnplugFailures::default();
         let mut plugged = self.plugged_devices();
 
         let keyboard_unplugged = if let Some(id) = plugged.keyboard {
@@ -315,7 +315,7 @@ impl Driver {
                 plugged.keyboard = None;
                 true
             } else {
-                names.push("keyboard");
+                failures.keyboard = true;
                 false
             }
         } else {
@@ -332,11 +332,11 @@ impl Driver {
             if self.connection().unplug(id).is_ok() {
                 plugged.mouse = None;
             } else {
-                names.push("mouse");
+                failures.mouse = true;
             }
         }
 
-        UnplugFailures { names }
+        failures
     }
 
     fn plugged_devices(&self) -> MutexGuard<'_, PluggedDevices> {
@@ -426,22 +426,25 @@ impl Drop for Driver {
     }
 }
 
+#[derive(Default)]
 struct UnplugFailures {
-    names: Vec<&'static str>,
+    keyboard: bool,
+    mouse: bool,
 }
 
 impl UnplugFailures {
     fn is_empty(&self) -> bool {
-        self.names.is_empty()
+        !self.keyboard && !self.mouse
     }
 }
 
 impl fmt::Display for UnplugFailures {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.names.as_slice() {
-            [] => formatter.write_str("devices"),
-            [only] => formatter.write_str(only),
-            names => formatter.write_str(&names.join(" and the virtual ")),
+        match (self.keyboard, self.mouse) {
+            (false, false) => formatter.write_str("devices"),
+            (true, false) => formatter.write_str("keyboard"),
+            (false, true) => formatter.write_str("mouse"),
+            (true, true) => formatter.write_str("keyboard and the virtual mouse"),
         }
     }
 }
@@ -646,6 +649,22 @@ mod tests {
 
         let path = OsString::from_wide(&[0x0043, 0x003a, 0x005c, 0xd800]);
         assert_eq!(wide_path(Path::new(&path)), [0x0043, 0x003a, 0x005c, 0xd800, 0]);
+    }
+
+    #[test]
+    fn a_failed_unplug_names_only_the_devices_that_stayed() {
+        let both = UnplugFailures {
+            keyboard: true,
+            mouse: true,
+        };
+        let mouse = UnplugFailures {
+            keyboard: false,
+            mouse: true,
+        };
+
+        assert_eq!(both.to_string(), "keyboard and the virtual mouse");
+        assert_eq!(mouse.to_string(), "mouse");
+        assert!(UnplugFailures::default().is_empty());
     }
 
     #[test]
