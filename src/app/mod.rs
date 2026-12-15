@@ -42,7 +42,7 @@ impl App {
         }
     }
 
-    pub fn run(mut self) -> Result<Outcome> {
+    pub fn run(self) -> Result<Outcome> {
         let request = cli::parse(std::env::args().skip(1))?;
         if request == cli::Request::Help {
             show_help();
@@ -50,6 +50,11 @@ impl App {
         }
 
         let _only_copy = instance::SingleInstance::claim().ok_or(Error::AlreadyRunning)?;
+        // Drop the session before releasing the name, including on early returns.
+        self.run_claimed(request)
+    }
+
+    fn run_claimed(mut self, request: cli::Request) -> Result<Outcome> {
         let restart_pending = driver::is_restart_pending();
 
         if request == cli::Request::RemoveDriver && !restart_pending && !driver_is_installed() {
