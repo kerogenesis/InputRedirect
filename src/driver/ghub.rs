@@ -53,15 +53,16 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 /// Whether anything that would block the virtual devices is running: G HUB
 /// itself, or the `LampArray` service whose process holds the bus device open.
 pub fn blockers_running() -> bool {
-    process::any_matching_name(is_ghub_process_wide) || service::is_running(LAMP_SERVICE)
+    has_blocker(
+        process::any_matching_name(is_ghub_process_wide),
+        service::is_running,
+    )
 }
 
-/// The same question, over what was found rather than over the machine, so the
-/// `LampArray`-only case is testable without touching a real service.
-#[cfg(test)]
-fn blockers(their_processes: &[u32], lamp_running: bool) -> bool {
-    !their_processes.is_empty() || lamp_running
+fn has_blocker(ghub_running: bool, service_running: impl FnOnce(&str) -> bool) -> bool {
+    ghub_running || service_running(LAMP_SERVICE)
 }
+
 /// Stops the updater service, the `LampArray` service and every process of G HUB
 /// that is up.
 ///
@@ -115,16 +116,14 @@ impl Watchdog {
             return Err(Error::Device(LAMP_STILL_HOLDING.to_owned()));
         }
 
-        let mut watchdog = Self::spawn(keep_blockers_down);
-        if lamp_was_running {
-            watchdog.restore = Some(restore_lamp);
-        }
-        Ok(watchdog)
+        Ok(Self::spawn(
+            keep_blockers_down,
+            lamp_was_running,
+            restore_lamp,
+        ))
     }
 
-    /// The thread that repeats `action` every second until dropped. Tests hand
-    /// it a no-op, so a dropped watchdog cannot stop anything real.
-    fn spawn(action: fn()) -> Self {
+    fn spawn(action: fn(), lamp_was_running: bool, restore_lamp: fn()) -> Self {
         let state = Arc::new(WatchState {
             watching: Mutex::new(true),
             wake: Condvar::new(),
@@ -140,7 +139,7 @@ impl Watchdog {
         Self {
             state,
             thread: Some(thread),
-            restore: None,
+            restore: lamp_was_running.then_some(restore_lamp),
         }
     }
 }
@@ -202,23 +201,21 @@ fn is_ghub_process_wide(name: &[u16]) -> bool {
 }
 
 #[cfg(test)]
-fn is_ghub_process(name: &str) -> bool {
-    PROCESSES
-        .iter()
-        .any(|process_name| name.eq_ignore_ascii_case(process_name))
-}
-#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn is_ghub_process(name: &str) -> bool {
+        is_ghub_process_wide(&name.encode_utf16().collect::<Vec<_>>())
+    }
 
     #[test]
     fn every_part_of_g_hub_is_recognised_whatever_case_it_is_written_in() {
         assert!(is_ghub_process("lghub_agent.exe"));
         assert!(is_ghub_process("LGHUB_AGENT.EXE"));
+        assert!(is_ghub_process("lghub.exe"));
+        assert!(is_ghub_process("lghub_updater.exe"));
         assert!(is_ghub_process("LGHub_System_Tray.exe"));
-        let wide: Vec<u16> = "LGHub_System_Tray.exe".encode_utf16().collect();
-        assert!(is_ghub_process_wide(&wide));
     }
 
     #[test]
@@ -245,9 +242,8 @@ mod tests {
     }
 
     #[test]
-    fn asking_which_of_their_processes_are_running_changes_nothing() {
-        // Looking must never close anything.
-        assert_eq!(ghub_pids().len(), ghub_pids().len());
+    fn a_running_ghub_process_blocks_without_querying_services() {
+        assert!(has_blocker(true, |_| panic!("unexpected service query")));
     }
 
     /// The `LampArray` service alone blocks the virtual devices, even when no
@@ -255,23 +251,18 @@ mod tests {
     /// every re-bind asked while it runs is vetoed without a word.
     #[test]
     fn the_lamp_array_service_alone_counts_as_blocking() {
-        assert!(blockers(&[], true));
-        assert!(!blockers(&[], false));
-        assert!(blockers(&[4242], false));
+        assert!(has_blocker(false, |name| name == "logi_lamparray_service"));
+        assert!(!has_blocker(false, |_| false));
     }
 
     #[test]
     fn a_watchdog_stops_and_is_waited_for_when_it_is_dropped() {
-        let started = std::time::Instant::now();
-        let watchdog = Watchdog::spawn(|| {});
+        let watchdog = Watchdog::spawn(|| {}, false, || {});
+        let state = Arc::clone(&watchdog.state);
         drop(watchdog);
-        assert!(started.elapsed() < WATCH_INTERVAL);
 
-        let stopped = WatchState {
-            watching: Mutex::new(false),
-            wake: Condvar::new(),
-        };
-        assert!(!wait_next_check(&stopped));
+        assert!(!wait_next_check(&state));
+        assert_eq!(Arc::strong_count(&state), 1);
     }
 
     /// A watchdog that arrived while the `LampArray` service was running starts
@@ -283,8 +274,8 @@ mod tests {
             RESTORED.store(true, Ordering::SeqCst);
         }
 
-        let mut watchdog = Watchdog::spawn(|| {});
-        watchdog.restore = Some(fake_restore);
+        let watchdog = Watchdog::spawn(|| {}, true, fake_restore);
+        assert!(!RESTORED.load(Ordering::SeqCst));
         drop(watchdog);
 
         assert!(RESTORED.load(Ordering::SeqCst));
@@ -294,7 +285,7 @@ mod tests {
     /// alone on the way out.
     #[test]
     fn a_watchdog_that_found_nothing_running_restores_nothing() {
-        let watchdog = Watchdog::spawn(|| {});
-        assert!(watchdog.restore.is_none());
+        let watchdog = Watchdog::spawn(|| {}, false, || panic!("unexpected restore"));
+        drop(watchdog);
     }
 }
