@@ -343,11 +343,7 @@ fn published_driver_infs() -> Result<Vec<String>> {
     if !from_database.is_empty() {
         return Ok(from_database);
     }
-    Ok(installed_packages()?
-        .into_iter()
-        .filter(Package::is_logitech_package)
-        .map(|package| package.published_name)
-        .collect())
+    installed_packages()
 }
 
 fn add_package(path: &Path) -> Result<InstallOutcome> {
@@ -401,26 +397,26 @@ fn pnputil<const N: usize>(arguments: [impl AsRef<OsStr>; N]) -> Result<Output> 
     }
 }
 
-fn installed_packages() -> Result<Vec<Package>> {
+fn installed_packages() -> Result<Vec<String>> {
     let output = pnputil(["/enum-drivers"])?;
     listed_packages(&output)
 }
 
-fn listed_packages(output: &Output) -> Result<Vec<Package>> {
+fn listed_packages(output: &Output) -> Result<Vec<String>> {
     if !output.status.success() {
         return Err(Error::PackageList(output.status));
     }
-    Ok(parse_packages(&String::from_utf8_lossy(&output.stdout)))
+    Ok(logitech_packages(&String::from_utf8_lossy(&output.stdout)))
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Package {
-    published_name: String,
-    original_name: String,
-    provider: String,
+struct Package<'a> {
+    published_name: &'a str,
+    original_name: &'a str,
+    provider: &'a str,
 }
 
-impl Package {
+impl Package<'_> {
     fn is_logitech_package(&self) -> bool {
         [BUS_PACKAGE, HID_PACKAGE]
             .into_iter()
@@ -429,7 +425,15 @@ impl Package {
     }
 }
 
-fn parse_packages(listing: &str) -> Vec<Package> {
+fn logitech_packages(listing: &str) -> Vec<String> {
+    parse_packages(listing)
+        .into_iter()
+        .filter(Package::is_logitech_package)
+        .map(|package| package.published_name.to_owned())
+        .collect()
+}
+
+fn parse_packages(listing: &str) -> Vec<Package<'_>> {
     let mut packages = Vec::new();
     let mut values: Vec<&str> = Vec::new();
     for line in listing.lines() {
@@ -452,14 +456,14 @@ fn parse_packages(listing: &str) -> Vec<Package> {
     packages
 }
 
-fn package_from(values: &[&str]) -> Option<Package> {
+fn package_from<'a>(values: &[&'a str]) -> Option<Package<'a>> {
     let [published_name, original_name, provider, ..] = values else {
         return None;
     };
     Some(Package {
-        published_name: (*published_name).to_owned(),
-        original_name: (*original_name).to_owned(),
-        provider: (*provider).to_owned(),
+        published_name,
+        original_name,
+        provider,
     })
 }
 
@@ -559,11 +563,7 @@ mod tests {
     const LISTING: &str = "Microsoft PnP Utility\n\nPublished Name:     oem49.inf\nOriginal Name:      logi_joy_bus_enum.inf\nProvider Name:      Logitech\nClass Name:         System devices\nDriver Version:     09/02/2022 2022.3.0.2\n\nPublished Name:     oem50.inf\nOriginal Name:      logi_joy_vir_hid.inf\nProvider Name:      Logitech\nClass Name:         HIDClass\n\nPublished Name:     oem12.inf\nOriginal Name:      nvidia_display.inf\nProvider Name:      NVIDIA\nClass Name:         Display\n";
 
     fn published_names(listing: &str) -> Vec<String> {
-        parse_packages(listing)
-            .into_iter()
-            .filter(Package::is_logitech_package)
-            .map(|package| package.published_name)
-            .collect()
+        logitech_packages(listing)
     }
 
     #[test]
