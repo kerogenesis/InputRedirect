@@ -58,7 +58,7 @@ impl App {
         }
 
         ui::claim_console();
-        exit::watch_for_close();
+        exit::watch_for_close()?;
 
         if restart_pending {
             if driver::is_running() {
@@ -153,9 +153,7 @@ impl App {
     fn shut_down(&mut self) -> Outcome {
         self.screen.reset_screen();
         self.screen.print_status(Tone::Working, "Shutting down");
-        if let Some(engine) = self.engine.take() {
-            engine.stop();
-        }
+        self.engine = None;
         self.driver = None;
         self.screen
             .print_status(Tone::Done, "Your keyboard and mouse are back to normal");
@@ -191,9 +189,7 @@ impl Default for App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        if let Some(engine) = self.engine.take() {
-            engine.stop();
-        }
+        self.engine = None;
         exit::clean_up();
         self.driver = None;
     }

@@ -22,6 +22,9 @@ pub enum Error {
     #[error("another copy of InputRedirect is already running")]
     AlreadyRunning,
 
+    #[error("could not register the console close handler: {0}")]
+    ConsoleHandler(#[source] windows::core::Error),
+
     #[error("the driver files could not be prepared: {0}")]
     Payload(String),
 

@@ -11,7 +11,9 @@
 //! answer is what decides whether the process ends at all.
 
 use std::panic::catch_unwind;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Once, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use windows::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
@@ -20,36 +22,65 @@ use windows::Win32::System::Console::{
 use windows::core::BOOL;
 
 use crate::driver;
+use crate::error::{Error, Result};
 use crate::redirect;
 use crate::ui;
 
-/// Both ways out lead to the same cleanup, and it is worth doing only once.
-static ALREADY_CLEANED_UP: AtomicBool = AtomicBool::new(false);
+// Leave room for the handler to return before Windows' usual five-second limit.
+const CLOSE_BUDGET: Duration = Duration::from_secs(4);
+static CLEANUP: Once = Once::new();
 
 /// Asks Windows to tell us before the process is taken away.
-pub fn watch_for_close() {
-    // SAFETY: the handler is a plain function with the signature Windows
-    // expects, and it stays valid for the whole life of the process.
-    unsafe {
-        let _ = SetConsoleCtrlHandler(Some(on_console_event), true);
-    }
+pub fn watch_for_close() -> Result<()> {
+    // SAFETY: the system-ABI callback stays valid for the process lifetime.
+    unsafe { SetConsoleCtrlHandler(Some(on_console_event), true) }.map_err(Error::ConsoleHandler)
 }
 
 /// Switches the redirects off, parks the virtual devices and gives the console
 /// back. Safe to call from any thread and any number of times.
 pub fn clean_up() {
-    if ALREADY_CLEANED_UP.swap(true, Ordering::SeqCst) {
-        return;
+    finish_session(
+        &CLEANUP,
+        || {
+            // A plug can complete after the sweep unless shutdown is announced first.
+            driver::begin_shutdown();
+            redirect::emergency_stop();
+        },
+        driver::stop_watchdog,
+        ui::release_console,
+    );
+}
+
+fn finish_session(
+    once: &Once,
+    park: impl FnOnce(),
+    restore: impl FnOnce(),
+    release_console: impl FnOnce(),
+) {
+    once.call_once(|| {
+        park();
+        restore();
+        release_console();
+    });
+}
+
+fn close_from_windows() {
+    // Joining the watchdog and waiting for a service are not bounded by Windows'
+    // console deadline. A concurrent normal exit waits for the same cleanup.
+    let (finished, completion) = mpsc::channel();
+    let worker = thread::Builder::new().spawn(move || {
+        clean_up();
+        // Windows may already have ended the wait.
+        let _ = finished.send(());
+    });
+    if worker.is_ok() {
+        let _ = completion.recv_timeout(CLOSE_BUDGET);
+    } else {
+        // If a worker cannot be started, at least release the devices in place.
+        driver::begin_shutdown();
+        redirect::emergency_stop();
+        ui::release_console();
     }
-
-    // Said first, and to the driver rather than to the engine: a pair of
-    // virtual devices takes the better part of a second to create, and one
-    // finished after the sweep below has looked would be left on the bus with
-    // nobody to take it away.
-    driver::begin_shutdown();
-
-    redirect::emergency_stop();
-    ui::release_console();
 }
 
 /// Windows calls this on a thread of its own while the window is closing.
@@ -73,10 +104,10 @@ unsafe extern "system" fn on_console_event(event: u32) -> BOOL {
 
     // A panic here would abort the process on the spot and undo the very thing
     // this handler exists for.
-    let _ = catch_unwind(clean_up);
+    let _ = catch_unwind(close_from_windows);
 
     // False for an interrupt, so the default handler takes the process away as
-    // the user asked. Everything of ours is already back the way it was found.
+    // the user asked.
     BOOL::from(ends_the_process)
 }
 
@@ -85,10 +116,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_cleanup_only_happens_once() {
-        ALREADY_CLEANED_UP.store(false, Ordering::SeqCst);
-
-        assert!(!ALREADY_CLEANED_UP.swap(true, Ordering::SeqCst));
-        assert!(ALREADY_CLEANED_UP.swap(true, Ordering::SeqCst));
+    fn a_signal_followed_by_normal_exit_restores_once_after_parking() {
+        let once = Once::new();
+        let events = std::cell::RefCell::new(Vec::new());
+        for _ in 0..2 {
+            finish_session(
+                &once,
+                || events.borrow_mut().push("park"),
+                || events.borrow_mut().push("restore"),
+                || events.borrow_mut().push("console"),
+            );
+        }
+        assert_eq!(events.into_inner(), ["park", "restore", "console"]);
     }
 }

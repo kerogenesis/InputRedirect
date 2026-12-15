@@ -96,11 +96,39 @@ struct PluggedDevices {
     mouse: Option<VirtualDeviceId>,
 }
 
+// The console can close before the driver reaches the redirect engine, or
+// while App still owns it. Neither path can rely on the last Arc being dropped.
+static WATCHDOG: Mutex<Option<ghub::Watchdog>> = Mutex::new(None);
+
+struct WatchdogGuard;
+
+impl WatchdogGuard {
+    fn start() -> Result<Self> {
+        let mut slot = WATCHDOG.lock().unwrap_or_else(PoisonError::into_inner);
+        if is_shutting_down() {
+            return Err(shutdown_error());
+        }
+        *slot = Some(ghub::Watchdog::start()?);
+        Ok(Self)
+    }
+}
+
+impl Drop for WatchdogGuard {
+    fn drop(&mut self) {
+        stop_watchdog();
+    }
+}
+
+pub fn stop_watchdog() {
+    // Keep the lock until the worker has stopped and restoration has finished.
+    *WATCHDOG.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 pub struct Driver {
     devices: Mutex<CoreConnection>,
     plugged: Mutex<PluggedDevices>,
     payload: ExtractedDrivers,
-    _watchdog: ghub::Watchdog,
+    _watchdog: WatchdogGuard,
 }
 
 impl Driver {
@@ -114,7 +142,7 @@ impl Driver {
         if ghub::blockers_running() {
             on_step(Step::ClosingLogitechSoftware);
         }
-        let watchdog = ghub::Watchdog::start()?;
+        let watchdog = WatchdogGuard::start()?;
 
         service::stop_all();
 
