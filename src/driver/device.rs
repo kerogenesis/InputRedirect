@@ -69,10 +69,6 @@ pub struct CoreConnection {
 // process, so nothing in this type is tied to the thread that opened it.
 unsafe impl Send for CoreConnection {}
 
-// SAFETY: the driver serialises the requests it receives, and every method here
-// takes the connection by shared reference and mutates nothing behind it.
-unsafe impl Sync for CoreConnection {}
-
 impl CoreConnection {
     pub fn open() -> Result<Self> {
         for index in 0..=4 {
