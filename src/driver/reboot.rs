@@ -11,10 +11,7 @@
 
 use std::process::{Command, ExitStatus};
 
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD, REG_OPTION_VOLATILE,
-    REG_SAM_FLAGS, RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW,
-};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, RegDeleteKeyExW};
 use windows::core::PCWSTR;
 use windows_registry::LOCAL_MACHINE;
 
@@ -24,53 +21,28 @@ const KEY_PATH: &str = r"SOFTWARE\InputRedirect";
 const VALUE_NAME: &str = "RestartPending";
 
 /// Records that the machine has to restart before the driver is really gone.
-///
-/// Uses raw Win32 APIs directly because `REG_OPTION_VOLATILE` is not exposed
-/// by `windows-registry`, and the delete-then-create pattern that ensures the
-/// key is always volatile has no safe equivalent in that crate.
 pub fn mark_restart_pending() -> windows::core::Result<()> {
+    // Replace any persistent key from an older build, but never delete subkeys.
     let path = wide(KEY_PATH);
-    let name = wide(VALUE_NAME);
-    let mut key = HKEY::default();
-
-    // SAFETY: the key is closed below; every pointer outlives the call.
-    unsafe {
-        // Deleted first so the create below always makes a fresh - and
-        // therefore volatile - key. The key is ours and holds only this flag,
-        // and a key that was not there is no error.
-        let deleted = RegDeleteKeyExW(
+    // SAFETY: the predefined root is valid and the terminated path outlives the call.
+    let deleted = unsafe {
+        RegDeleteKeyExW(
             HKEY_LOCAL_MACHINE,
             PCWSTR(path.as_ptr()),
             KEY_WOW64_64KEY.0,
             None,
-        );
+        )
+    };
+    optional_registry_entry(deleted.ok())?;
 
-        optional_registry_entry(deleted.ok())?;
-        let created = RegCreateKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(path.as_ptr()),
-            None,
-            PCWSTR::null(),
-            REG_OPTION_VOLATILE,
-            REG_SAM_FLAGS(KEY_WRITE.0 | KEY_WOW64_64KEY.0),
-            None,
-            &mut key,
-            None,
-        );
-        created.ok()?;
-
-        let one = 1u32.to_ne_bytes();
-        let written = windows::Win32::System::Registry::RegSetValueExW(
-            key,
-            PCWSTR(name.as_ptr()),
-            None,
-            REG_DWORD,
-            Some(&one),
-        );
-        let closed = RegCloseKey(key);
-        written.ok()?;
-        closed.ok()
-    }
+    let key = LOCAL_MACHINE
+        .options()
+        .write()
+        .create()
+        .volatile()
+        .wow64_64()
+        .open(KEY_PATH)?;
+    key.set_u32(VALUE_NAME, 1)
 }
 
 /// Forgets the flag. Called when the driver is up and answering, which is the
