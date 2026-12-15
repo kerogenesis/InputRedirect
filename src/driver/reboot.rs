@@ -19,7 +19,8 @@ const VALUE_NAME: &str = "RestartPending";
 pub fn mark_restart_pending() -> windows::core::Result<()> {
     // Replace any persistent key from an older build, but never delete subkeys.
     // SAFETY: the root is predefined and the key path is a NUL-terminated static string.
-    let deleted = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, KEY_PATH_WIDE, KEY_WOW64_64KEY.0, None) };
+    let deleted =
+        unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, KEY_PATH_WIDE, KEY_WOW64_64KEY.0, None) };
     optional_registry_entry(deleted.ok())?;
 
     let key = LOCAL_MACHINE

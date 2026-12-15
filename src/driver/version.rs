@@ -41,7 +41,10 @@ pub fn mismatch(bundled: &Path) -> Option<VersionMismatch> {
         let installed = Version::of(&installed_path(name))?;
         let ours = Version::of(&bundled.join(name))?;
 
-        (installed != ours).then_some(VersionMismatch { installed, bundled: ours })
+        (installed != ours).then_some(VersionMismatch {
+            installed,
+            bundled: ours,
+        })
     })
 }
 
@@ -87,12 +90,7 @@ impl Version {
 
             let mut fixed: *mut c_void = std::ptr::null_mut();
             let mut length = 0u32;
-            let found = VerQueryValueW(
-                block.as_ptr().cast(),
-                w!(r"\"),
-                &mut fixed,
-                &mut length,
-            );
+            let found = VerQueryValueW(block.as_ptr().cast(), w!(r"\"), &mut fixed, &mut length);
 
             if !found.as_bool() || fixed.is_null() || length < expected {
                 return None;

@@ -21,7 +21,11 @@ use crate::error::{Error, Result};
 use super::device::DeviceInfoSet;
 use super::{eq_ascii_ignore_case_wide, holders, process, service, system32, version, wide_path};
 
-windows_string!(ROOT_HARDWARE_ID, ROOT_HARDWARE_ID_WIDE, r"root\LGHUBVirtualBus");
+windows_string!(
+    ROOT_HARDWARE_ID,
+    ROOT_HARDWARE_ID_WIDE,
+    r"root\LGHUBVirtualBus"
+);
 const SYSTEM_DEVICE_CLASS: windows::core::GUID =
     windows::core::GUID::from_u128(0x4d36_e97d_e325_11ce_bfc1_0800_2be1_0318);
 
@@ -531,9 +535,9 @@ fn for_each_device(
 ) {
     // SAFETY: all callers pass static w! literals. The class reference lives
     // through the call and DeviceInfoSet owns the returned set.
-    let Ok(set) = (unsafe {
-        SetupDiGetClassDevsW(class.map(std::ptr::from_ref), enumerator, None, flags)
-    }) else {
+    let Ok(set) =
+        (unsafe { SetupDiGetClassDevsW(class.map(std::ptr::from_ref), enumerator, None, flags) })
+    else {
         return;
     };
     let set = DeviceInfoSet::new(set);

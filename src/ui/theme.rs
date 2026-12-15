@@ -91,7 +91,12 @@ pub fn hint(text: &str) -> String {
 }
 
 pub(super) fn write_line(out: &mut String, tone: Tone, message: impl fmt::Display) {
-    let _ = write!(out, "  {}{}{RESET} {message}\r\n", tone.color(), tone.glyph());
+    let _ = write!(
+        out,
+        "  {}{}{RESET} {message}\r\n",
+        tone.color(),
+        tone.glyph()
+    );
 }
 
 pub(super) fn write_field_args(

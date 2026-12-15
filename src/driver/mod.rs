@@ -648,7 +648,10 @@ mod tests {
         use std::os::windows::ffi::OsStringExt;
 
         let path = OsString::from_wide(&[0x0043, 0x003a, 0x005c, 0xd800]);
-        assert_eq!(wide_path(Path::new(&path)), [0x0043, 0x003a, 0x005c, 0xd800, 0]);
+        assert_eq!(
+            wide_path(Path::new(&path)),
+            [0x0043, 0x003a, 0x005c, 0xd800, 0]
+        );
     }
 
     #[test]
