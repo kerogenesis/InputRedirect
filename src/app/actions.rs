@@ -107,7 +107,7 @@ impl App {
         let Some(driver) = self.driver.clone() else {
             return;
         };
-        let (mouse_was, keyboard_was) = match self.engine.as_ref() {
+        let (was_mouse_enabled, was_keyboard_enabled) = match self.engine.as_ref() {
             Some(engine) => {
                 let state = engine.snapshot();
                 engine.stop();
@@ -124,7 +124,7 @@ impl App {
         });
 
         match result {
-            Ok(()) => self.devices_are_back(mouse_was, keyboard_was),
+            Ok(()) => self.resume_redirects(was_mouse_enabled, was_keyboard_enabled),
             Err(error) => {
                 let message = error.to_string();
                 self.screen.print_status(Tone::Failure, &message);
@@ -135,16 +135,16 @@ impl App {
         ui::discard_pending_keys();
     }
 
-    fn devices_are_back(&mut self, mouse_was: bool, keyboard_was: bool) {
+    fn resume_redirects(&mut self, was_mouse_enabled: bool, was_keyboard_enabled: bool) {
         if let Some(engine) = self.engine.as_ref() {
-            if mouse_was {
+            if was_mouse_enabled {
                 engine.set_mouse(true);
             }
-            if keyboard_was {
+            if was_keyboard_enabled {
                 engine.set_keyboard(true);
             }
         }
-        let message = if mouse_was || keyboard_was {
+        let message = if was_mouse_enabled || was_keyboard_enabled {
             DEVICES_RESUMED
         } else {
             DEVICES_BACK

@@ -112,7 +112,7 @@ impl App {
         None
     }
 
-    fn run_headless(&self, requested: cli::Requested) -> Outcome {
+    fn run_headless(&self, requested: cli::RedirectOptions) -> Outcome {
         if let Some(engine) = self.engine.as_ref() {
             if requested.mouse {
                 engine.set_mouse(true);

@@ -29,7 +29,7 @@ pub enum Request {
     /// No flags were given: open the interactive menu.
     Menu,
     /// Switch on exactly these redirects and skip the menu.
-    Redirect(Requested),
+    Redirect(RedirectOptions),
     /// Take the driver back out of Windows, then end.
     RemoveDriver,
     /// Print the usage text and leave, without touching anything else.
@@ -38,12 +38,12 @@ pub enum Request {
 
 /// Which redirects the command line switched on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Requested {
+pub struct RedirectOptions {
     pub mouse: bool,
     pub keyboard: bool,
 }
 
-impl Requested {
+impl RedirectOptions {
     /// The single line the flag mode prints in place of the menu, naming
     /// exactly which redirects are running.
     #[must_use]
@@ -71,7 +71,7 @@ pub fn parse<I>(arguments: I) -> Result<Request>
 where
     I: IntoIterator<Item = String>,
 {
-    let mut requested = Requested::default();
+    let mut requested = RedirectOptions::default();
     let mut help = false;
     let mut remove = false;
 
@@ -110,8 +110,8 @@ mod tests {
         parse(arguments.iter().copied().map(String::from))
     }
 
-    fn requested(mouse: bool, keyboard: bool) -> Requested {
-        Requested { mouse, keyboard }
+    fn requested(mouse: bool, keyboard: bool) -> RedirectOptions {
+        RedirectOptions { mouse, keyboard }
     }
 
     fn redirect(mouse: bool, keyboard: bool) -> Request {

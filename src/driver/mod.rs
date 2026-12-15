@@ -143,7 +143,7 @@ pub fn stop_watchdog() {
 }
 
 pub struct Driver {
-    devices: Mutex<CoreConnection>,
+    connection: Mutex<CoreConnection>,
     plugged: Mutex<PluggedDevices>,
     payload: ExtractedDrivers,
     _watchdog: WatchdogGuard,
@@ -190,10 +190,10 @@ impl Driver {
             wait_for_empty_bus();
         }
 
-        let devices = open_within_timeout()?;
+        let connection = open_within_timeout()?;
         on_step(Step::Connected);
         let driver = Self {
-            devices: Mutex::new(devices),
+            connection: Mutex::new(connection),
             plugged: Mutex::new(PluggedDevices::default()),
             payload,
             _watchdog: watchdog,
@@ -339,19 +339,21 @@ impl Driver {
     }
 
     fn connection(&self) -> MutexGuard<'_, CoreConnection> {
-        self.devices.lock().unwrap_or_else(PoisonError::into_inner)
+        self.connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn connection_now(&self) -> std::result::Result<MutexGuard<'_, CoreConnection>, IoctlError> {
-        match self.devices.try_lock() {
-            Ok(devices) => Ok(devices),
+    fn try_connection(&self) -> std::result::Result<MutexGuard<'_, CoreConnection>, IoctlError> {
+        match self.connection.try_lock() {
+            Ok(connection) => Ok(connection),
             Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
             Err(TryLockError::WouldBlock) => Err(IoctlError::Busy),
         }
     }
 
     pub fn send_keyboard(&self, report: KeyboardReport) -> std::result::Result<(), IoctlError> {
-        self.connection_now()?.send_keyboard(report)
+        self.try_connection()?.send_keyboard(report)
     }
 
     pub fn send_keyboard_repeat(
@@ -359,14 +361,14 @@ impl Driver {
         release: KeyboardReport,
         press: KeyboardReport,
     ) -> std::result::Result<(), RepeatError> {
-        let Ok(devices) = self.connection_now() else {
+        let Ok(connection) = self.try_connection() else {
             return Err(RepeatError::NothingSent);
         };
-        devices.send_keyboard_repeat(release, press)
+        connection.send_keyboard_repeat(release, press)
     }
 
     pub fn send_mouse(&self, report: MouseReport) -> std::result::Result<(), IoctlError> {
-        self.connection_now()?.send_mouse(report)
+        self.try_connection()?.send_mouse(report)
     }
 
     pub fn release_everything(&self) {
@@ -391,7 +393,7 @@ impl Driver {
     #[must_use]
     pub fn status(&self) -> Status {
         let plugged = self.plugged_devices();
-        let probe = self.connection_now().map(|connection| connection.is_open());
+        let probe = self.try_connection().map(|connection| connection.is_open());
         Status {
             connection: ConnectionState::from_probe(probe),
             virtual_keyboard: plugged.keyboard.is_some(),
