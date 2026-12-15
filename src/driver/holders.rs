@@ -1,15 +1,9 @@
 //! Who is holding the driver files open.
 //!
-//! Removing a package from the driver store fails while its binaries are in
-//! use, and Windows says so with a number. A number is not something a user can
-//! act on, so Restart Manager - the same machinery an installer uses before it
-//! asks for a restart - is asked who has the files open.
-//!
-//! Nothing here closes anything. A driver binary that is loaded is held by the
-//! kernel itself, so the holder is as often `System` or a security product as
-//! it is a program someone could reasonably be asked to quit. Naming it is the
-//! whole purpose: with a name the user knows whether to close something or to
-//! accept the restart.
+//! A failed removal answers with a number the user cannot act on, so Restart
+//! Manager is asked for names instead. Nothing here closes anything: a loaded
+//! driver binary is held by the kernel, `System` or a security product as often
+//! as by a program worth quitting, and the name is what tells the user which.
 
 use std::path::PathBuf;
 
@@ -22,16 +16,11 @@ use windows::core::{PCWSTR, PWSTR};
 
 use super::wide_path;
 
-/// How many holders are worth naming. A user reads the first few and acts on
-/// them; a full register of every process that touched a file would be a wall
-/// of text in a message that has to fit on one line.
+/// How many holders are worth naming; the message has to fit on one line.
 const MAX_REPORTED_HOLDERS: usize = 4;
 
-/// Names the processes holding any of `files` open.
-///
-/// Empty when nobody holds them - and empty as well when Restart Manager will
-/// not answer, because a guess about who is in the way is worse than saying
-/// nothing about it.
+/// Names the processes holding any of `files` open, or nothing when there are
+/// none - or when Restart Manager will not answer, which is not worth a guess.
 pub fn of(files: &[PathBuf]) -> Vec<String> {
     if files.is_empty() {
         return Vec::new();
@@ -83,7 +72,6 @@ fn start_session() -> Option<u32> {
     (started == ERROR_SUCCESS).then_some(session)
 }
 
-/// The holders of everything registered in the session.
 fn describe_session_holders(session: u32) -> Vec<String> {
     query_session_processes(session)
         .iter()
@@ -91,8 +79,7 @@ fn describe_session_holders(session: u32) -> Vec<String> {
         .collect()
 }
 
-/// Asks for the list, once with room for a few holders and once more with room
-/// for as many as Windows says there are.
+/// Asks once for the count, then again for a list of that size.
 ///
 /// The second ask is not an optimisation: when the array is too small Windows
 /// fills in nothing at all and only reports how much room it wanted, so without

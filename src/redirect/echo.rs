@@ -1,12 +1,11 @@
 //! Recognising our own input coming back.
 //!
-//! The virtual keyboard and mouse are real HID devices, so everything they
-//! report arrives at the hooks a moment later. Each injected event is counted
-//! here and the matching echo is let through; without this the first key press
-//! would loop forever.
+//! The virtual devices are real HID devices, so everything they report arrives
+//! at the hooks a moment later; each injected event is counted here and its echo
+//! let through, without which the first key press would loop forever.
 //!
-//! Every lookup happens inside a low-level hook, so the counters live in flat
-//! arrays indexed by the event itself: no hashing, no allocation, no resizing.
+//! Every lookup runs inside a low-level hook, so the counters are flat arrays
+//! indexed by the event: no hashing, no allocation, no resizing.
 
 use crate::hid::MouseButtons;
 use std::hint::cold_path;
@@ -96,9 +95,6 @@ impl EchoFilter {
     pub fn clear_buttons(&mut self) {
         self.buttons.fill(None);
     }
-
-    // The clock is passed in below so the lifetime above can be tested without
-    // sleeping through it.
 
     fn expect_key_at(&mut self, usage: u8, pressed: bool, now: Instant) {
         record_pending(&mut self.keys[key_slot(usage, pressed)], now);
@@ -219,7 +215,6 @@ mod tests {
         assert!(!filter.take_key(0x05, true));
     }
 
-    /// The slot arithmetic has to hold at both ends of the usage range.
     #[test]
     fn every_usage_has_a_slot_of_its_own() {
         let mut filter = EchoFilter::default();
@@ -265,8 +260,6 @@ mod tests {
 
         let late = sent + ECHO_LIFETIME + Duration::from_millis(1);
         assert!(!filter.take_key_at(0x04, true, late));
-
-        // And the stale count is gone rather than waiting for the one after it.
         assert!(!filter.take_key_at(0x04, true, late));
     }
 
@@ -289,7 +282,6 @@ mod tests {
         assert!(!filter.take_button(MouseButtons::LEFT, true));
     }
 
-    /// Each flag the hooks can report gets a slot, and no two share one.
     #[test]
     fn every_button_has_a_slot_of_its_own() {
         let buttons = [

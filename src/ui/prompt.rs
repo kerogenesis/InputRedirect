@@ -1,8 +1,6 @@
-//! Reading the menu keys.
-//!
-//! The console is read through the raw input records rather than through a
-//! character: the character depends on the active keyboard layout, the scan
-//! code describes the key itself, so the menu works in any layout.
+//! Reading the menu keys from the console through raw input records rather than
+//! characters: a character depends on the active keyboard layout, a scan code
+//! describes the key itself, so the menu works in any layout.
 
 use std::time::{Duration, Instant};
 

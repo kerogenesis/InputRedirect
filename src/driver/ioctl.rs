@@ -221,7 +221,6 @@ impl From<IoctlError> for Error {
     }
 }
 
-/// Sends one request to the driver.
 pub fn send(
     handle: HANDLE,
     code: u32,

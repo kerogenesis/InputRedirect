@@ -1,8 +1,5 @@
-//! Drawing the screen.
-//!
-//! Once the driver is up the console becomes a single screen that is redrawn
-//! in place, so the window never fills up with repeated copies of the status.
-//! The commentary is one line that gets replaced, not a log that grows.
+//! Drawing the screen: the console becomes one screen redrawn in place, so the
+//! window never fills up and the commentary is a line that gets replaced.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -95,11 +92,9 @@ impl Screen {
         console::show_cursor(true);
     }
 
-    /// Redraws the whole screen from the top of the window.
-    ///
-    /// The loop comes back twice a second only to refresh the counters, and
-    /// most of those visits change nothing. Writing the same frame again would
-    /// give the console a chance to flicker for no reason.
+    /// Redraws the whole screen. The loop comes back twice a second to refresh
+    /// the counters, and most visits change nothing - writing an unchanged frame
+    /// would only give the console a chance to flicker.
     pub fn draw(&self, dashboard: Dashboard) {
         self.sync_frame(dashboard, |frame| {
             console::show_cursor(false);
@@ -135,8 +130,7 @@ impl Screen {
         self.last_dashboard.set(None);
     }
 
-    /// The frame as text. Keeping this apart from writing it is what lets the
-    /// tests below check the layout without a console.
+    /// The frame as text, so the tests can check the layout without a console.
     #[cfg(test)]
     fn frame(&self, dashboard: Dashboard) -> String {
         let mut frame = String::with_capacity(2048);
@@ -381,7 +375,6 @@ mod tests {
         screen.set_status(Tone::Done, "something happened");
         let spoken = screen.frame(running());
 
-        // The only difference is the one line above the prompt.
         assert!(quiet.len() < spoken.len());
         assert!(quiet.ends_with("\r\n   Your choice: "));
     }

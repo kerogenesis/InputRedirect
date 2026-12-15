@@ -1,13 +1,9 @@
 //! Which build of the Logitech driver is on the machine.
 //!
-//! The requests this program sends were read out of one particular build: the
-//! layout of the plug request, the codes that carry it and the place the new
-//! device's number appears in the answer all belong to that build. A different
-//! build may lay them out differently, and the only thing it says about a
-//! request it does not understand is that a parameter was invalid - which is
-//! what it also says when a product id is merely taken. There is no way to tell
-//! those two apart from the outside, so the version is compared beforehand and
-//! the build this program was written against is the one that runs.
+//! The request layout, the codes and the answer were read out of one build. A
+//! request it does not understand is answered with "invalid parameter", which is
+//! what a merely taken product id also gets, so the two cannot be told apart
+//! from the outside: the version is compared beforehand instead.
 
 use std::ffi::c_void;
 use std::fmt;
@@ -21,53 +17,36 @@ use windows::core::{PCWSTR, w};
 
 use super::{system_directory, wide_path};
 
-/// The three binaries the package installs.
-///
-/// `logi_joy_xlcore.sys` is on the list on purpose: it is the one every request
-/// goes through, and a comparison that only looked at the bus and the HID
-/// driver would miss the file that decides whether the protocol is understood.
+/// The three binaries the package installs. `logi_joy_xlcore.sys` is the one
+/// every request goes through, so the protocol depends on its build too.
 const BINARIES: [&str; 3] = [
     "logi_joy_bus_enum.sys",
     "logi_joy_xlcore.sys",
     "logi_joy_vir_hid.sys",
 ];
 
-/// A driver on the machine that is not the build this program speaks to.
-///
-/// Both versions are carried, not just the fact that they differ, because that
-/// is what the user is shown: "replacing 2024.1.0.0 with 2021.1.1365.0" is a
-/// sentence they can quote, while "replacing the driver" is one they can only
-/// wonder about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mismatch {
+pub struct VersionMismatch {
     pub installed: Version,
-    pub ours: Version,
+    pub bundled: Version,
 }
 
-/// The first installed binary whose version is not the one this program carries,
-/// with both versions.
+/// The first installed binary whose version differs, with both versions.
 ///
-/// One is enough to decide: the packages are replaced together, because they
-/// carry the same file names whatever build they come from. A binary that is not
-/// installed at all is not a mismatch - there is nothing to replace, and the
-/// installer is about to put ours there anyway. Neither is one whose version
-/// cannot be read: a file that will not answer is not evidence of anything, and
-/// reinstalling the driver on a guess would be worse than leaving it alone.
-pub fn mismatch(bundled: &Path) -> Option<Mismatch> {
+/// The packages are replaced together, so one is enough. A binary that is
+/// missing, or whose version cannot be read, is not a mismatch: there is nothing
+/// to compare against, and reinstalling on a guess would be worse.
+pub fn mismatch(bundled: &Path) -> Option<VersionMismatch> {
     BINARIES.into_iter().find_map(|name| {
         let installed = Version::of(&installed_path(name))?;
         let ours = Version::of(&bundled.join(name))?;
 
-        (installed != ours).then_some(Mismatch { installed, ours })
+        (installed != ours).then_some(VersionMismatch { installed, bundled: ours })
     })
 }
 
-/// Where the loaded copies of the three binaries are, whether or not they are
-/// there at the moment.
-///
-/// These are the files a failed removal is about, which is why the paths are
-/// published rather than kept: whoever reports such a failure has to ask who is
-/// holding exactly these three open.
+/// Where the loaded copies of the three binaries are: the files a failed removal
+/// is about, and what the holder report is asked about.
 pub fn installed_binaries() -> Vec<PathBuf> {
     BINARIES.into_iter().map(installed_path).collect()
 }
@@ -84,8 +63,7 @@ pub struct Version {
 }
 
 impl Version {
-    /// Reads the version out of a file, or nothing if the file is missing or
-    /// carries no version at all.
+    /// The version of a file, or none when it is missing or carries no version.
     fn of(file: &Path) -> Option<Self> {
         let path = wide_path(file);
 
@@ -151,7 +129,6 @@ impl fmt::Display for Version {
 mod tests {
     use super::*;
 
-    /// The build both .inf files in this repository declare.
     const OURS: (u32, u32) = (0x07e5_0001, 0x0555_0000);
 
     #[test]
@@ -172,9 +149,9 @@ mod tests {
 
     #[test]
     fn the_replacement_message_distinguishes_the_installed_and_bundled_versions() {
-        let mismatch = Mismatch {
+        let mismatch = VersionMismatch {
             installed: Version::from_words(0x07e8_0001, 0),
-            ours: Version::from_words(OURS.0, OURS.1),
+            bundled: Version::from_words(OURS.0, OURS.1),
         };
 
         let message = crate::driver::Step::ReplacingDriver(mismatch).to_string();
@@ -199,8 +176,6 @@ mod tests {
 
     #[test]
     fn a_version_that_cannot_be_read_is_not_a_reason_to_reinstall() {
-        // Neither side of the comparison exists here, and a file that will not
-        // answer must not be reported as a different build.
         assert!(mismatch(Path::new(r"Z:\no\such\folder")).is_none());
     }
 }

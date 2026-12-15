@@ -1,13 +1,9 @@
 //! Remembering, across a reboot, that a reboot is still owed.
 //!
-//! Removing the driver leaves the .sys images loaded in the kernel until the
-//! machine restarts. A volatile registry value survives the program exiting and
-//! disappears when Windows starts again.
-//!
-//! `REG_OPTION_VOLATILE` is honoured only when the key is *created*, so a key
-//! left behind by an older build would keep the flag forever and the program
-//! would refuse to start for good. The flag is therefore also cleared
-//! explicitly, the moment the driver answers again.
+//! A volatile registry value survives the program exiting and disappears when
+//! Windows starts. `REG_OPTION_VOLATILE` is honoured only when the key is
+//! *created*, so any key left behind by an older build is deleted first, and the
+//! flag is cleared explicitly the moment the driver answers again.
 
 use std::process::{Command, ExitStatus};
 
@@ -36,8 +32,7 @@ pub fn mark_restart_pending() -> windows::core::Result<()> {
     key.set_u32(VALUE_NAME, 1)
 }
 
-/// Forgets the flag. Called when the driver is up and answering, which is the
-/// one situation in which a restart cannot still be owed.
+/// Forgets the flag; the driver answering means a restart cannot still be owed.
 pub fn clear_restart_pending() {
     if let Ok(key) = LOCAL_MACHINE.options().write().open(KEY_PATH) {
         let _ = key.remove_value(VALUE_NAME);

@@ -81,7 +81,7 @@ pub fn ensure_active_driver_matches(drivers: &Path, outcome: InstallOutcome) -> 
         Some(mismatch) => Err(Error::RestartRequired(format!(
             "Windows keeps version {} of the Logitech driver loaded until the computer restarts, \
              and the {} this program speaks to cannot take over until then",
-            mismatch.installed, mismatch.ours
+            mismatch.installed, mismatch.bundled
         ))),
     }
 }

@@ -8,18 +8,14 @@
 //! The Logitech `LampArray` service blocks differently: its process keeps the
 //! virtual bus device open, and Windows vetoes a re-bind of the bus driver
 //! while anything holds the device open. A vetoed re-bind looks like success
-//! to the caller and leaves the bus with its stale state - the state in which
-//! the next mouse plug is refused. So the service is stopped before every
-//! re-bind and kept stopped while the program runs.
+//! to the caller and leaves the bus in the state that refuses the next plug.
+//! It blocks the devices even when G HUB was never installed.
 //!
-//! Closing the G HUB agent once is not enough: its updater service starts it
-//! again a moment later, and the `LampArray` service has a recovery restart of
-//! its own. The watchdog therefore keeps looking for as long as this program
-//! runs, and the `LampArray` service is started again when the program exits,
-//! but only if it was running when the program arrived.
-//!
-//! Nothing of the user's is lost: profiles, macros and lighting live in the
-//! application's own files and are applied again the next time it runs.
+//! Stopping either once is not enough - the updater service starts the agent
+//! again and `LampArray` recovers by itself - so the watchdog keeps both down
+//! for the whole session, and restarts `LampArray` on exit only if it was
+//! running when the program arrived. Nothing of the user's is lost: profiles,
+//! macros and lighting live in G HUB's own files.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{JoinHandle, spawn};
@@ -50,8 +46,7 @@ pub const LAMP_STILL_HOLDING: &str =
 
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Whether anything that would block the virtual devices is running: G HUB
-/// itself, or the `LampArray` service whose process holds the bus device open.
+/// Whether anything that would block the virtual devices is running.
 pub fn blockers_running() -> bool {
     has_blocker(
         process::any_matching_name(is_ghub_process_wide),
@@ -63,12 +58,10 @@ fn has_blocker(ghub_running: bool, service_running: impl FnOnce(&str) -> bool) -
     ghub_running || service_running(LAMP_SERVICE)
 }
 
-/// Stops the updater service, the `LampArray` service and every process of G HUB
-/// that is up.
+/// Stops the updater service, the `LampArray` service and every G HUB process.
 ///
-/// `false` means the `LampArray` service would not stop, which the caller has to
-/// say out loud: carrying on would meet a bus re-bind that Windows vetoes
-/// without reporting it.
+/// `false` means `LampArray` would not stop; carrying on would meet a re-bind
+/// that Windows vetoes without reporting it.
 pub fn stop_blockers() -> bool {
     // The service first: closing the agent while its updater runs buys a second.
     let _ = service::stop(UPDATER_SERVICE);
@@ -95,9 +88,8 @@ struct WatchState {
     wake: Condvar,
 }
 
-/// Keeps the blockers closed for as long as this value is alive. Dropping it
-/// stops the thread, waits for it, and starts the `LampArray` service again if
-/// it was running when the watchdog arrived.
+/// Keeps the blockers closed while alive, and restores `LampArray` on drop if
+/// the service was running at startup.
 pub struct Watchdog {
     state: Arc<WatchState>,
     thread: Option<JoinHandle<()>>,
@@ -106,9 +98,7 @@ pub struct Watchdog {
 
 impl Watchdog {
     /// Stops everything that blocks the virtual devices, then keeps looking.
-    ///
-    /// Fails when the `LampArray` service refuses to stop: nothing else can
-    /// happen until it lets go of the bus device.
+    /// Fails when `LampArray` refuses to let go of the bus device.
     pub fn start() -> Result<Self, Error> {
         let lamp_was_running = service::is_running(LAMP_SERVICE);
 
@@ -166,8 +156,7 @@ impl Drop for Watchdog {
     }
 }
 
-/// Starts the `LampArray` service again, once the program no longer needs the
-/// bus to stay re-bindable.
+/// Starts the `LampArray` service again, once the bus need not stay re-bindable.
 fn restore_lamp() {
     let _ = service::start_and_wait(LAMP_SERVICE);
 }
@@ -226,8 +215,6 @@ mod tests {
         assert!(!is_ghub_process("notepad.exe"));
     }
 
-    /// The predicate the watchdog closes processes with must not accept the
-    /// program running it, whatever happens to the ids in between.
     #[test]
     fn the_watchdog_would_not_close_this_program() {
         let ours = std::env::current_exe()
@@ -265,8 +252,6 @@ mod tests {
         assert_eq!(Arc::strong_count(&state), 1);
     }
 
-    /// A watchdog that arrived while the `LampArray` service was running starts
-    /// it again on the way out, and only then.
     #[test]
     fn a_watchdog_restarts_the_lamp_array_service_it_found_running() {
         static RESTORED: AtomicBool = AtomicBool::new(false);
@@ -281,8 +266,6 @@ mod tests {
         assert!(RESTORED.load(Ordering::SeqCst));
     }
 
-    /// A watchdog that found the `LampArray` service already stopped leaves it
-    /// alone on the way out.
     #[test]
     fn a_watchdog_that_found_nothing_running_restores_nothing() {
         let watchdog = Watchdog::spawn(|| {}, false, || panic!("unexpected restore"));

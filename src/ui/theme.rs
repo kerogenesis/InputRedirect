@@ -1,8 +1,6 @@
-//! Colours, glyphs and the small pieces every line is built from.
-//!
-//! The indents and column widths are the ones the C++ build used, because the
-//! layout is what makes the screen readable: two spaces for a message, three
-//! for anything inside a block, and labels wide enough that the values line up.
+//! Colours, glyphs and the pieces every line is built from. The column widths
+//! keep labels and values lined up: two spaces for a message, three inside a
+//! block, labels padded to a fixed width.
 
 use std::fmt::{self, Write as _};
 
@@ -121,8 +119,8 @@ pub fn field(label: &str, value: &str, color: &str) -> String {
     out
 }
 
-/// A menu entry that is a switch: the state sits in its own column on the
-/// right and is green for as long as the redirect is running.
+/// A menu entry that is a switch: the state sits in its own column, green while
+/// the redirect is running.
 pub(super) fn write_switch(out: &mut String, key: char, label: &str, on: bool) {
     let (state, color) = if on { ("on", GREEN) } else { ("off", DIM) };
     let _ = write!(

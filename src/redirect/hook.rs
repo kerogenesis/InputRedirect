@@ -1,8 +1,7 @@
 //! The low-level hooks and the thread that owns them.
 //!
-//! Windows delivers hook callbacks on the thread that installed them, and only
-//! while that thread pumps messages - so the hooks get a thread of their own,
-//! and the user interface keeps its own.
+//! Windows delivers hook callbacks on the thread that installed them and only
+//! while it pumps messages, so the hooks get a thread of their own.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Sender, channel};
@@ -84,7 +83,6 @@ pub fn still_held(believed: Modifiers) -> Modifiers {
     held
 }
 
-/// A key as the hook reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
     pub scan_code: u16,
@@ -92,7 +90,6 @@ pub struct KeyEvent {
     pub pressed: bool,
 }
 
-/// A mouse button as the hook reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ButtonEvent {
     pub button: MouseButtons,
@@ -221,12 +218,10 @@ fn run(ready: &Sender<Option<u32>>) {
     take_down([Some(keyboard), Some(mouse)]);
 }
 
-/// Puts a fresh hook in place of `current`, in case Windows has quietly
-/// dropped it.
+/// Puts a fresh hook in place of `current`, in case Windows dropped it quietly.
 ///
 /// The new one goes in before the old one comes out, so the chain is never
-/// without a hook of ours; and if Windows refuses the new one, the old handle
-/// is left exactly as it was rather than thrown away.
+/// without a hook of ours; if Windows refuses, `current` is left untouched.
 fn rearm(kind: WINDOWS_HOOK_ID, current: &mut HHOOK, callback: HOOKPROC) {
     // SAFETY: called on the thread that owns these hooks, which is the only
     // thread allowed to install or remove them.
@@ -381,15 +376,11 @@ mod tests {
         assert_eq!(catch_hook_panic(|| Decision::Swallow), Decision::Swallow);
     }
 
-    /// Believing nothing is held is the common case, and it must not reach
-    /// Windows at all.
     #[test]
     fn believing_nothing_is_held_asks_windows_nothing() {
         assert_eq!(still_held(Modifiers::empty()), Modifiers::empty());
     }
 
-    /// Whatever the keyboard is really doing, the answer cannot name a
-    /// modifier that was not asked about.
     #[test]
     fn the_answer_never_names_a_modifier_that_was_not_believed_held() {
         for (_, modifier) in SIDED_MODIFIERS {
@@ -397,8 +388,6 @@ mod tests {
         }
     }
 
-    /// No test can press a key, so this only pins down the shape of the
-    /// answer: a subset of what was asked about.
     #[test]
     fn the_answer_is_a_subset_of_what_was_asked_about() {
         let believed = Modifiers::LEFT_CTRL | Modifiers::RIGHT_SHIFT;

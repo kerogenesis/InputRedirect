@@ -50,7 +50,7 @@ pub enum Step {
     PreparingFiles,
     ClosingLogitechSoftware,
     InstallingDriver,
-    ReplacingDriver(version::Mismatch),
+    ReplacingDriver(version::VersionMismatch),
     DriverReady,
     CleaningPreviousSession,
     RebuildingBus,
@@ -73,7 +73,7 @@ impl fmt::Display for Step {
                     formatter,
                     "Replacing the installed Logitech driver, version {}, with the {} this program \
                      speaks to",
-                    mismatch.installed, mismatch.ours
+                    mismatch.installed, mismatch.bundled
                 );
             }
             Self::DriverReady => "Logitech driver is installed and up to date",

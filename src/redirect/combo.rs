@@ -1,15 +1,12 @@
 //! Deciding which keys are part of a pass-through shortcut.
 //!
-//! Shortcuts involving `Shift`, `Alt`, or `Win` stay on the physical keyboard
-//! so system actions like `Alt+Tab` and `Ctrl+Alt+Del` are not split or broken
-//! across devices. `Ctrl` is handled separately on the virtual keyboard so
-//! `Ctrl+<key>` hotkeys reach applications via the signed driver.
+//! `Shift`, `Alt` and `Win` shortcuts stay on the physical keyboard so actions
+//! like `Alt+Tab` are not split across devices; `Ctrl` is written into the
+//! virtual report so `Ctrl+<key>` reaches applications through the driver.
 //!
-//! This runs inside the low level keyboard hook, so the set of held modifiers
-//! is a single bitflag and nothing here allocates.
-//!
-//! Only presses are decided here. A release is decided by what the virtual
-//! keyboard is actually holding, which only the report knows.
+//! This runs inside the low-level keyboard hook: held modifiers are one bitflag
+//! and nothing allocates. Only presses are decided here - a release follows what
+//! the virtual keyboard is actually holding.
 
 use crate::hid::{Modifiers, modifier_of};
 
@@ -19,11 +16,8 @@ pub struct ComboWatcher {
 }
 
 impl ComboWatcher {
-    /// Records a modifier going down or up.
-    ///
-    /// Has to be called for every key, and before anything else looks at the
-    /// watcher: the set of held modifiers is what later presses are judged
-    /// against.
+    /// Records a modifier going down or up; later presses are judged against what
+    /// was recorded here.
     pub fn note(&mut self, usage: u8, pressed: bool) {
         let Some(modifier) = passthrough_modifier_of(usage) else {
             return;
@@ -38,14 +32,10 @@ impl ComboWatcher {
 
     /// Whether the press being handled belongs to a shortcut.
     ///
-    /// `still_held` is given what this watcher believes and answers with the
-    /// part of it Windows agrees is really down. It is asked only when
-    /// something is believed held - the one belief that can be wrong. A
-    /// modifier released while another desktop had the keyboard is never seen
-    /// here, and would otherwise be believed held for the rest of the session.
-    ///
-    /// Nothing outside the believed set is worth asking about: it is about to
-    /// be intersected away.
+    /// `still_held` gets what this watcher believes and answers with the part
+    /// Windows agrees is down. It is asked only when something is believed held,
+    /// because that belief can be wrong: a modifier released while another
+    /// desktop had the keyboard is never seen here.
     pub fn press_belongs_to_shortcut(
         &mut self,
         still_held: impl FnOnce(Modifiers) -> Modifiers,

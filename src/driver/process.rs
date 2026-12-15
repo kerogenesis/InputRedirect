@@ -1,7 +1,5 @@
-//! The two things this program needs to know about other processes: which of
-//! them are running, and how to close one.
-//!
-//! Whose processes are worth closing is decided by the modules that ask.
+//! Finding processes by image name, and closing one. Which names are worth
+//! closing is decided by the modules that ask.
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -17,10 +15,7 @@ use windows::core::PWSTR;
 /// `QueryFullProcessImageNameW` and treated as a name that could not be read.
 const MAX_PATH_UNITS: usize = 1024;
 
-/// A handle that is closed when it goes out of scope.
-///
-/// Used for both the process listing and the processes it names, so no path
-/// out of the functions below can leave a kernel handle behind.
+/// A handle that is closed when it goes out of scope, on every path out.
 struct OwnedHandle(HANDLE);
 
 impl OwnedHandle {
@@ -90,21 +85,13 @@ fn for_each_process(mut visit: impl FnMut(&PROCESSENTRY32W) -> bool) {
     }
 }
 
-/// Closes a process, but only if its image name is still one `wanted` accepts.
+/// Closes a process only if its image name still satisfies `wanted`.
 ///
-/// The id alone is not evidence of what a process is. Windows hands ids out
-/// again as soon as they are free, and every caller here listed the process
-/// some time before deciding to close it - the watchdog does so about once a
-/// second for as long as the program runs. Between the listing and the call the
-/// process can exit and its id be given to something else, which this program
-/// would then close while running as an administrator.
-///
-/// The name is therefore read back from the very handle that is about to be
-/// used, not from the id: the handle keeps the process it named, so nothing can
-/// change between the question and the answer.
-///
-/// A process that has already gone, or one we are not allowed to close, is not
-/// reported: either way it is not in the way any more.
+/// Windows reuses process ids, and every caller lists processes well before it
+/// closes one - the watchdog does it about once a second. The name is therefore
+/// read back from the very handle the termination uses, so the id cannot be
+/// given to something else while running as an administrator. A process that
+/// has already gone, or refuses access, is simply not in the way any more.
 pub fn terminate_matching_name(process: u32, wanted: impl Fn(&[u16]) -> bool) {
     // SAFETY: the handle is owned by the guard below and closed with it.
     let opened = unsafe {
@@ -134,10 +121,8 @@ pub fn terminate(process: u32, wanted: impl Fn(&str) -> bool) {
     terminate_matching_name(process, |units| wanted(&String::from_utf16_lossy(units)));
 }
 
-/// The file name of the running image behind a handle, without its directory.
-///
-/// `None` when Windows will not say - a process that is already exiting, or one
-/// this program may not ask about. Nothing is closed on an answer like that.
+/// The image file name behind a handle, or none when Windows will not say - a
+/// process already exiting, or one this program may not ask about.
 fn image_name_slice(handle: HANDLE, buffer: &mut [u16; MAX_PATH_UNITS]) -> Option<&[u16]> {
     let mut written = buffer.len() as u32;
 
@@ -170,8 +155,7 @@ fn image_name(handle: HANDLE) -> Option<String> {
     image_name_slice(handle, &mut buffer).map(String::from_utf16_lossy)
 }
 
-/// The file name Windows reports for a process, without the padding that
-/// follows it in the fixed-size field.
+/// The file name in the fixed-size entry, without its trailing padding.
 fn wide_name_of(entry: &PROCESSENTRY32W) -> &[u16] {
     let name = &entry.szExeFile;
     let nul_pos = name.iter().position(|&unit| unit == 0);
@@ -240,7 +224,6 @@ mod tests {
         );
     }
 
-    /// Listing repeatedly must not run the process out of handles.
     #[test]
     fn listing_over_and_over_leaves_nothing_open() {
         for _ in 0..64 {

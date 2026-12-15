@@ -120,6 +120,9 @@ pub fn stop(name: &str) -> bool {
 
 /// Stops a service and waits until it is really stopped.
 ///
+/// The wait is why every caller stays simple; the SCM accepts a stop long
+/// before the service is gone.
+///
 /// `true` also when there is nothing to stop: a service that is not present or
 /// already stopped has already satisfied the request. A service that refuses
 /// to stop answers `false`, and the caller has to decide what that blocks.
