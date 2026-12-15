@@ -22,6 +22,15 @@ pub enum Error {
     #[error("another copy of InputRedirect is already running")]
     AlreadyRunning,
 
+    #[error("could not claim the application instance: {0}")]
+    Instance(#[source] windows::core::Error),
+
+    #[error("could not check whether the driver is installed: {0}")]
+    DriverLookup(#[source] windows::core::Error),
+
+    #[error("could not list installed driver packages ({0})")]
+    PackageList(std::process::ExitStatus),
+
     #[error("could not register the console close handler: {0}")]
     ConsoleHandler(#[source] windows::core::Error),
 

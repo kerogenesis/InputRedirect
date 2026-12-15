@@ -11,7 +11,6 @@
 
 use std::process::{Command, ExitStatus};
 
-use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD, REG_OPTION_VOLATILE,
     REG_SAM_FLAGS, RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW,
@@ -19,7 +18,7 @@ use windows::Win32::System::Registry::{
 use windows::core::PCWSTR;
 use windows_registry::LOCAL_MACHINE;
 
-use super::{system32, wide};
+use super::{optional_registry_entry, system32, wide};
 
 const KEY_PATH: &str = r"SOFTWARE\InputRedirect";
 const VALUE_NAME: &str = "RestartPending";
@@ -29,7 +28,7 @@ const VALUE_NAME: &str = "RestartPending";
 /// Uses raw Win32 APIs directly because `REG_OPTION_VOLATILE` is not exposed
 /// by `windows-registry`, and the delete-then-create pattern that ensures the
 /// key is always volatile has no safe equivalent in that crate.
-pub fn mark_restart_pending() {
+pub fn mark_restart_pending() -> windows::core::Result<()> {
     let path = wide(KEY_PATH);
     let name = wide(VALUE_NAME);
     let mut key = HKEY::default();
@@ -39,13 +38,14 @@ pub fn mark_restart_pending() {
         // Deleted first so the create below always makes a fresh - and
         // therefore volatile - key. The key is ours and holds only this flag,
         // and a key that was not there is no error.
-        let _ = RegDeleteKeyExW(
+        let deleted = RegDeleteKeyExW(
             HKEY_LOCAL_MACHINE,
             PCWSTR(path.as_ptr()),
             KEY_WOW64_64KEY.0,
             None,
         );
 
+        optional_registry_entry(deleted.ok())?;
         let created = RegCreateKeyExW(
             HKEY_LOCAL_MACHINE,
             PCWSTR(path.as_ptr()),
@@ -57,19 +57,19 @@ pub fn mark_restart_pending() {
             &mut key,
             None,
         );
-        if created != ERROR_SUCCESS {
-            return;
-        }
+        created.ok()?;
 
         let one = 1u32.to_ne_bytes();
-        let _ = windows::Win32::System::Registry::RegSetValueExW(
+        let written = windows::Win32::System::Registry::RegSetValueExW(
             key,
             PCWSTR(name.as_ptr()),
             None,
             REG_DWORD,
             Some(&one),
         );
-        let _ = RegCloseKey(key);
+        let closed = RegCloseKey(key);
+        written.ok()?;
+        closed.ok()
     }
 }
 

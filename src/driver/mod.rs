@@ -508,6 +508,20 @@ pub fn is_elevated() -> bool {
     }
 }
 
+pub(crate) fn optional_registry_entry<T>(
+    result: windows::core::Result<T>,
+) -> windows::core::Result<Option<T>> {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
+
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => match WIN32_ERROR::from_error(&error) {
+            Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Ok(None),
+            _ => Err(error),
+        },
+    }
+}
+
 pub(crate) fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -569,6 +583,16 @@ fn read_system_directory() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_registry_entry_counts_as_absent() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
+
+        let missing = optional_registry_entry::<()>(Err(ERROR_FILE_NOT_FOUND.into()));
+        assert!(missing.unwrap().is_none());
+        let denied = optional_registry_entry::<()>(Err(ERROR_ACCESS_DENIED.into()));
+        assert_eq!(denied.unwrap_err().code(), ERROR_ACCESS_DENIED.to_hresult());
+    }
 
     fn refused() -> Error {
         Error::Device("busy".to_owned())

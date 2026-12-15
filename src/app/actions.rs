@@ -208,9 +208,14 @@ impl App {
     }
 
     fn finish_removal(&mut self) -> Outcome {
-        driver::mark_restart_pending();
         self.screen.print_blank();
         self.screen.print_status(Tone::Done, REMOVED);
+        if let Err(error) = driver::mark_restart_pending() {
+            self.screen.print_status(
+                Tone::Warning,
+                &format!("Could not save the pending restart: {error}"),
+            );
+        }
         self.screen.print_blank();
         self.screen.print_status(Tone::Warning, RESTART_TO_FINISH);
         self.screen.print_hint(STILL_LOADED);

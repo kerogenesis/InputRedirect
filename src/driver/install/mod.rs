@@ -381,6 +381,13 @@ fn pnputil<const N: usize>(arguments: [&str; N]) -> Result<Output> {
 
 fn installed_packages() -> Result<Vec<Package>> {
     let output = pnputil(["/enum-drivers"])?;
+    listed_packages(&output)
+}
+
+fn listed_packages(output: &Output) -> Result<Vec<Package>> {
+    if !output.status.success() {
+        return Err(Error::PackageList(output.status));
+    }
     Ok(parse_packages(&String::from_utf8_lossy(&output.stdout)))
 }
 
@@ -539,6 +546,19 @@ mod tests {
             .filter(Package::is_logitech_package)
             .map(|package| package.published_name)
             .collect()
+    }
+
+    #[test]
+    fn a_failed_enumeration_cannot_supply_packages_for_removal() {
+        use std::os::windows::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        let output = Output {
+            status: ExitStatus::from_raw(1),
+            stdout: LISTING.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        };
+        assert!(matches!(listed_packages(&output), Err(Error::PackageList(_))));
     }
 
     #[test]

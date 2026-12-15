@@ -49,7 +49,7 @@ impl App {
             return Ok(Outcome::Finished);
         }
 
-        let _only_copy = instance::SingleInstance::claim().ok_or(Error::AlreadyRunning)?;
+        let _only_copy = instance::SingleInstance::claim()?;
         // Drop the session before releasing the name, including on early returns.
         self.run_claimed(request)
     }
@@ -57,7 +57,7 @@ impl App {
     fn run_claimed(mut self, request: cli::Request) -> Result<Outcome> {
         let restart_pending = driver::is_restart_pending();
 
-        if request == cli::Request::RemoveDriver && !restart_pending && !driver_is_installed() {
+        if request == cli::Request::RemoveDriver && !restart_pending && !driver_is_installed()? {
             println!("InputRedirect: no driver is installed, so there is nothing to remove.");
             return Ok(Outcome::Finished);
         }
@@ -200,12 +200,11 @@ impl Drop for App {
     }
 }
 
-fn driver_is_installed() -> bool {
-    LOCAL_MACHINE
-        .options()
-        .read()
-        .open(DRIVER_SERVICE_KEY)
-        .is_ok()
+fn driver_is_installed() -> Result<bool> {
+    let service = LOCAL_MACHINE.options().read().open(DRIVER_SERVICE_KEY);
+    driver::optional_registry_entry(service)
+        .map(|key| key.is_some())
+        .map_err(Error::DriverLookup)
 }
 
 fn show_help() {
