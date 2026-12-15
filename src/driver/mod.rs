@@ -1,5 +1,13 @@
 //! Everything that talks to the signed Logitech driver stack.
 
+// Keep the Rust and Win32 names identical without encoding the literal at runtime.
+macro_rules! windows_string {
+    ($name:ident, $wide:ident, $text:literal) => {
+        const $name: &str = $text;
+        const $wide: windows::core::PCWSTR = windows::core::w!($text);
+    };
+}
+
 mod device;
 mod ghub;
 mod holders;

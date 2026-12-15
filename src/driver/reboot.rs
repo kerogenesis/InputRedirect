@@ -12,27 +12,18 @@
 use std::process::{Command, ExitStatus};
 
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, RegDeleteKeyExW};
-use windows::core::PCWSTR;
 use windows_registry::LOCAL_MACHINE;
 
-use super::{optional_registry_entry, system32, wide};
+use super::{optional_registry_entry, system32};
 
-const KEY_PATH: &str = r"SOFTWARE\InputRedirect";
+windows_string!(KEY_PATH, KEY_PATH_WIDE, r"SOFTWARE\InputRedirect");
 const VALUE_NAME: &str = "RestartPending";
 
 /// Records that the machine has to restart before the driver is really gone.
 pub fn mark_restart_pending() -> windows::core::Result<()> {
     // Replace any persistent key from an older build, but never delete subkeys.
-    let path = wide(KEY_PATH);
-    // SAFETY: the predefined root is valid and the terminated path outlives the call.
-    let deleted = unsafe {
-        RegDeleteKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(path.as_ptr()),
-            KEY_WOW64_64KEY.0,
-            None,
-        )
-    };
+    // SAFETY: the root is predefined and the key path is a NUL-terminated static string.
+    let deleted = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, KEY_PATH_WIDE, KEY_WOW64_64KEY.0, None) };
     optional_registry_entry(deleted.ok())?;
 
     let key = LOCAL_MACHINE
