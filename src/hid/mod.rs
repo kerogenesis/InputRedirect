@@ -1,7 +1,6 @@
 //! The data the virtual devices speak.
 //!
-//! Nothing in this module touches Windows, which is what makes it the one part
-//! of the program that is fully covered by tests.
+//! Nothing in this module touches Windows, so all of it is tested directly.
 
 mod keyboard;
 mod mouse;

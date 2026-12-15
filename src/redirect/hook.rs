@@ -406,10 +406,8 @@ mod tests {
         assert!(still_held(believed).difference(believed).is_empty());
     }
 
-    /// Replacing the hooks costs a pair of calls, so the interval has to stay
-    /// far above the timeout that makes it necessary in the first place.
     #[test]
-    fn the_hooks_are_replaced_rarely_enough_to_cost_nothing() {
+    fn the_hooks_are_replaced_well_after_the_timeout_that_drops_them() {
         let default_timeout_ms = 300;
 
         assert!(REARM_INTERVAL_MS >= 30 * default_timeout_ms);

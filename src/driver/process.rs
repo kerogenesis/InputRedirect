@@ -13,7 +13,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PWSTR;
 
-/// Long enough for any path Windows will hand back, including the long ones.
+/// Room for an ordinary image path. A longer result is reported as an error by
+/// `QueryFullProcessImageNameW` and treated as a name that could not be read.
 const MAX_PATH_UNITS: usize = 1024;
 
 /// A handle that is closed when it goes out of scope.

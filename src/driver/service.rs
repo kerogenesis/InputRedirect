@@ -65,7 +65,10 @@ pub fn is_present(name: &str) -> bool {
     ServiceHandle::open(name, SERVICE_QUERY_STATUS).is_some()
 }
 
-/// The state a service is in, or none when there is nothing to ask.
+/// The state of a service, or none when it cannot be opened or queried.
+///
+/// A missing service and one that refuses access are the same answer here, so a
+/// caller must not read `None` as proof that nothing is installed.
 fn state(name: &str) -> Option<SERVICE_STATUS_CURRENT_STATE> {
     let handle = ServiceHandle::open(name, SERVICE_QUERY_STATUS)?;
     let mut buffer = [0u8; std::mem::size_of::<SERVICE_STATUS_PROCESS>()];
