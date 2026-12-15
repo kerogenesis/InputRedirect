@@ -21,6 +21,16 @@ cargo test --locked --all-targets
 If you could not run them, say so and say which parts are therefore unverified.
 Do not describe a change as working because it looks right.
 
+## Tests do not change the machine
+
+- A test never stops a service, closes a process, installs or removes the
+  driver, or asks for a restart. Reading machine state is fine.
+- Use the test-only fakes beside the code - `Watchdog::spawn`, `faked` in
+  `service.rs` - instead of the real call. `process::terminate` is not one of
+  them: it still closes a live process whose id and name match.
+- Test the production function, never a `#[cfg(test)]` copy of its rule: the
+  copy keeps passing while the program is wrong.
+
 ## Verify the Win32 surface, do not recall it
 
 - The `windows` crate is pinned and its features are listed explicitly in
@@ -50,6 +60,12 @@ Do not describe a change as working because it looks right.
 - Small helpers already exist for path/wide-string encoding, case-insensitive
   UTF-16 matching, process lookup, device enumeration and handle ownership.
   Search before adding another.
+- A literal goes in as `w!` or `windows_string!`; `wide()` is for run-time
+  values only, and a `Path` goes through `wide_path()` rather than
+  `display().to_string()`, which is lossy.
+- The registry is read and written through `windows-registry`. Raw `Reg*` calls
+  stay only where that crate cannot express the call, such as the
+  delete-then-create that keeps the restart key volatile.
 
 ## Comments, names and tests
 

@@ -10,10 +10,8 @@ A small Windows utility that sends your keyboard, touchpad and mouse
 through a signed Logitech HID driver, so applications see the input as coming
 from a real Logitech device.
 
-One executable, nothing to install: the signed driver files are embedded in it
-and deployed on first start.
-
-This is really useful when anti-cheat software decides to block your laptop's touchpad for some reason lol.
+This is really useful when anti-cheat software blocks your laptop's touchpad,
+or when a game ignores input coming from a virtual machine.
 
 ## Requirements
 
