@@ -10,13 +10,14 @@ use std::fmt::Write as _;
 
 use super::console;
 use super::theme::{self, Tone};
+use crate::driver::ConnectionState;
 
 /// Everything the status block and the menu need to know.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dashboard {
     pub mouse_redirect: bool,
     pub keyboard_redirect: bool,
-    pub driver_connected: bool,
+    pub driver_connection: ConnectionState,
     pub virtual_keyboard: bool,
     pub virtual_mouse: bool,
     pub keystrokes: u64,
@@ -174,15 +175,16 @@ fn write_status(out: &mut String, dashboard: Dashboard) {
     write_redirect_field(out, "Mouse buttons", dashboard.mouse_redirect);
     write_redirect_field(out, "Keyboard", dashboard.keyboard_redirect);
 
-    let color = if dashboard.driver_connected && dashboard.devices_ready() {
+    let connected = dashboard.driver_connection == ConnectionState::Open;
+    let color = if connected && dashboard.devices_ready() {
         theme::GREEN
     } else {
         theme::YELLOW
     };
-    let state = if dashboard.driver_connected {
-        "connected"
-    } else {
-        "not responding"
+    let state = match dashboard.driver_connection {
+        ConnectionState::Open => "connected",
+        ConnectionState::Busy => "busy",
+        ConnectionState::Closed => "disconnected",
     };
     let suffix = match (dashboard.virtual_keyboard, dashboard.virtual_mouse) {
         (true, true) => "",
@@ -252,7 +254,7 @@ mod tests {
         Dashboard {
             mouse_redirect: true,
             keyboard_redirect: false,
-            driver_connected: true,
+            driver_connection: ConnectionState::Open,
             virtual_keyboard: true,
             virtual_mouse: true,
             keystrokes: 12,
@@ -321,7 +323,7 @@ mod tests {
     #[test]
     fn a_driver_without_its_devices_says_which_one_is_missing() {
         let half_there = Dashboard {
-            driver_connected: true,
+            driver_connection: ConnectionState::Open,
             virtual_keyboard: true,
             ..Dashboard::default()
         };
@@ -334,12 +336,26 @@ mod tests {
     }
 
     #[test]
-    fn a_driver_that_is_not_answering_is_never_shown_as_fine() {
+    fn a_closed_connection_is_never_shown_as_fine() {
         let frame = Screen::new().frame(Dashboard::default());
         let driver = line_with(&frame, "Driver");
 
-        assert!(driver.contains("not responding, virtual devices missing"));
+        assert!(driver.contains("disconnected, virtual devices missing"));
         assert!(!driver.contains(theme::GREEN));
+    }
+
+    #[test]
+    fn a_busy_driver_keeps_its_devices_and_is_not_reported_as_disconnected() {
+        let frame = Screen::new().frame(Dashboard {
+            driver_connection: ConnectionState::Busy,
+            ..running()
+        });
+        let driver = line_with(&frame, "Driver");
+
+        assert!(driver.contains("busy"));
+        assert!(!driver.contains("missing"));
+        assert!(!driver.contains("disconnected"));
+        assert!(driver.contains(theme::YELLOW));
     }
 
     #[test]

@@ -84,8 +84,26 @@ impl fmt::Display for Step {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectionState {
+    #[default]
+    Closed,
+    Open,
+    Busy,
+}
+
+impl ConnectionState {
+    fn from_probe(probe: std::result::Result<bool, IoctlError>) -> Self {
+        match probe {
+            Ok(true) => Self::Open,
+            Err(IoctlError::Busy) => Self::Busy,
+            Ok(false) | Err(_) => Self::Closed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status {
-    pub connected: bool,
+    pub connection: ConnectionState,
     pub virtual_keyboard: bool,
     pub virtual_mouse: bool,
 }
@@ -373,8 +391,9 @@ impl Driver {
     #[must_use]
     pub fn status(&self) -> Status {
         let plugged = self.plugged_devices();
+        let probe = self.connection_now().map(|connection| connection.is_open());
         Status {
-            connected: self.connection_now().is_ok_and(|devices| devices.is_open()),
+            connection: ConnectionState::from_probe(probe),
             virtual_keyboard: plugged.keyboard.is_some(),
             virtual_mouse: plugged.mouse.is_some(),
         }
@@ -583,6 +602,16 @@ fn read_system_directory() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contention_is_not_a_closed_connection() {
+        let busy = ConnectionState::from_probe(Err(IoctlError::Busy));
+        assert_eq!(busy, ConnectionState::Busy);
+        let closed = ConnectionState::from_probe(Ok(false));
+        let open = ConnectionState::from_probe(Ok(true));
+        assert_eq!(closed, ConnectionState::Closed);
+        assert_eq!(open, ConnectionState::Open);
+    }
 
     #[test]
     fn only_a_missing_registry_entry_counts_as_absent() {
