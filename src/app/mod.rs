@@ -172,7 +172,10 @@ impl App {
     }
 
     pub(super) fn dashboard(&self) -> Dashboard {
-        let status = self.driver.as_ref().map_or_default(|driver| driver.status());
+        let status = self
+            .driver
+            .as_ref()
+            .map_or_default(|driver| driver.status());
         let engine = self.engine.as_ref().map_or_default(Engine::snapshot);
         Dashboard {
             mouse_redirect: engine.mouse_enabled,

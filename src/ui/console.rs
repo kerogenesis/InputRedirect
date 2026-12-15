@@ -164,6 +164,6 @@ mod tests {
     fn leaving_before_console_setup_preserves_plain_text_output() {
         let mut output = String::new();
         restore_console(None, |text| output.push_str(text));
-        assert!(output.is_empty());
+        assert_eq!(output, "");
     }
 }

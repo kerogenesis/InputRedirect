@@ -22,7 +22,6 @@ pub fn published_names(package: &str) -> Vec<String> {
             names.extend(decode_names(value.as_wide()));
         }
     }
-    names.retain(|name| !name.is_empty());
     names.sort_unstable();
     names.dedup();
     names

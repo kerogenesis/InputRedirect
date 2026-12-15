@@ -578,7 +578,10 @@ mod tests {
             stdout: LISTING.as_bytes().to_vec(),
             stderr: Vec::new(),
         };
-        assert!(matches!(listed_packages(&output), Err(Error::PackageList(_))));
+        assert!(matches!(
+            listed_packages(&output),
+            Err(Error::PackageList(_))
+        ));
     }
 
     #[test]
