@@ -1,6 +1,6 @@
 //! The data the virtual devices speak.
 //!
-//! Nothing in this module touches Windows, so all of it is tested directly.
+//! Nothing here touches Windows: the reports are plain bytes.
 
 mod keyboard;
 mod mouse;

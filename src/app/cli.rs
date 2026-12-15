@@ -59,6 +59,12 @@ impl RedirectOptions {
     }
 }
 
+/// Reads the flags; an unknown one is refused rather than ignored, so a
+/// misspelling cannot silently redirect the wrong device.
+///
+/// `--help` outranks everything and `--remove-driver` outranks the redirects:
+/// help has to answer even next to other flags, and a run that removes the
+/// driver cannot also be a run that redirects.
 pub fn parse<I>(arguments: I) -> Result<Request>
 where
     I: IntoIterator<Item = String>,
