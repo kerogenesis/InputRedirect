@@ -68,21 +68,17 @@ pub fn claim_console() {
 /// found: the code page, the mode and the cursor are each put back, so running
 /// from an existing terminal leaves no trace of the program having drawn to it.
 pub fn release_console() {
-    write_text("\x1b[0m\r\n");
+    restore_console(ORIGINAL.get(), write_text);
+}
 
-    let original = ORIGINAL.get();
-
-    // Visible is the right default for a cursor whose old state could not be
-    // read - it is what the console shows before anything hides it.
-    show_cursor(
-        original
-            .and_then(|original| original.cursor_visible)
-            .unwrap_or(true),
-    );
-
+fn restore_console(original: Option<&Original>, write: impl FnOnce(&str)) {
     let Some(original) = original else {
         return;
     };
+
+    write("\x1b[0m\r\n");
+    // A claimed console with an unknown initial cursor must not be left hidden.
+    show_cursor(original.cursor_visible.unwrap_or(true));
 
     // SAFETY: the attributes written back are the ones read at startup from the
     // handles this process owns.
@@ -167,5 +163,17 @@ fn move_to_top() {
             Y: info.srWindow.Top,
         };
         let _ = SetConsoleCursorPosition(output, top);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_before_console_setup_preserves_plain_text_output() {
+        let mut output = String::new();
+        restore_console(None, |text| output.push_str(text));
+        assert!(output.is_empty());
     }
 }
