@@ -20,7 +20,7 @@ use windows::Win32::System::RestartManager::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use super::wide;
+use super::wide_path;
 
 /// How many holders are worth naming. A user reads the first few and acts on
 /// them; a full register of every process that touched a file would be a wall
@@ -39,10 +39,7 @@ pub fn of(files: &[PathBuf]) -> Vec<String> {
 
     // The wide strings have to outlive the pointers handed to Windows, so they
     // are kept in a variable of their own rather than made inside the list.
-    let paths: Vec<Vec<u16>> = files
-        .iter()
-        .map(|file| wide(&file.display().to_string()))
-        .collect();
+    let paths: Vec<_> = files.iter().map(|file| wide_path(file)).collect();
     let pointers: Vec<PCWSTR> = paths.iter().map(|path| PCWSTR(path.as_ptr())).collect();
 
     let Some(session) = start_session() else {

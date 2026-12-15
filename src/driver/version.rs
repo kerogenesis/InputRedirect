@@ -19,7 +19,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::PCWSTR;
 
-use super::{system_directory, wide};
+use super::{system_directory, wide, wide_path};
 
 /// The three binaries the package installs.
 ///
@@ -87,7 +87,7 @@ impl Version {
     /// Reads the version out of a file, or nothing if the file is missing or
     /// carries no version at all.
     fn of(file: &Path) -> Option<Self> {
-        let path = wide(&file.display().to_string());
+        let path = wide_path(file);
         let root = wide(r"\");
 
         // The length Windows reports back is in bytes, and it is taken in bytes

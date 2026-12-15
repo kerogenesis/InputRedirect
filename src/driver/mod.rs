@@ -644,6 +644,14 @@ mod tests {
     }
 
     #[test]
+    fn windows_paths_preserve_unpaired_surrogates() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let path = OsString::from_wide(&[0x0043, 0x003a, 0x005c, 0xd800]);
+        assert_eq!(wide_path(Path::new(&path)), [0x0043, 0x003a, 0x005c, 0xd800, 0]);
+    }
+
+    #[test]
     fn a_plug_refused_while_the_bus_catches_up_is_asked_again() {
         let mut attempts = 0;
         let id = keep_trying(|| {

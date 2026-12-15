@@ -2,6 +2,7 @@
 
 mod store;
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
@@ -343,8 +344,11 @@ fn published_driver_infs() -> Result<Vec<String>> {
 }
 
 fn add_package(path: &Path) -> Result<InstallOutcome> {
-    let path = path.display().to_string();
-    let output = pnputil(["/add-driver", &path, "/install"])?;
+    let output = pnputil([
+        OsStr::new("/add-driver"),
+        path.as_os_str(),
+        OsStr::new("/install"),
+    ])?;
     package_outcome(output.status).map_err(|code| {
         Error::Install(format!(
             "the package could not be added to the system (code {code})"
@@ -360,7 +364,7 @@ fn package_outcome(status: ExitStatus) -> std::result::Result<InstallOutcome, i3
     }
 }
 
-fn pnputil<const N: usize>(arguments: [&str; N]) -> Result<Output> {
+fn pnputil<const N: usize>(arguments: [impl AsRef<OsStr>; N]) -> Result<Output> {
     let child = Command::new(system32(INSTALLER))
         .args(arguments)
         .stdin(Stdio::null())
