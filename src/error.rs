@@ -1,14 +1,9 @@
-//! One error type for the whole program.
+//! Every failure path reports through one error type, as a sentence the console
+//! prints unchanged.
 //!
-//! Every message is written for the person in front of the screen: the CLI
-//! prints these strings as they are, so they say what went wrong rather than
-//! which Win32 call returned what.
-//!
-//! There is deliberately no `#[from] std::io::Error`. Every I/O failure here
-//! happens at a point where the program knows what it was doing - writing a
-//! driver file, running the plug and play utility - and that sentence is worth
-//! more to the reader than "access denied" on its own. An automatic conversion
-//! would make throwing that sentence away the path of least resistance.
+//! There is deliberately no `#[from] std::io::Error`: each I/O failure happens
+//! where the program knows what it was doing, and that sentence is worth more
+//! than "access denied" on its own.
 
 use thiserror::Error;
 

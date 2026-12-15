@@ -209,7 +209,6 @@ mod tests {
         report.release(0x04);
         assert!(!report.holds(0x04));
 
-        // Zero is the empty slot, never a held key.
         assert!(!report.holds(0));
     }
 

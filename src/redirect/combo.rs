@@ -81,7 +81,6 @@ mod tests {
     const LEFT_ALT: u8 = 0xE2;
     const KEY_A: u8 = 0x04;
     const KEY_C: u8 = 0x06;
-    /// The real keyboard agreeing with everything the hook saw.
     fn belongs_to_shortcut(watcher: &mut ComboWatcher) -> bool {
         watcher.press_belongs_to_shortcut(|believed| believed)
     }
@@ -119,7 +118,6 @@ mod tests {
         watcher.note(LEFT_ALT, true);
         watcher.note(LEFT_SHIFT, false);
 
-        // One pass-through modifier is still held, so the key belongs to a shortcut.
         assert!(belongs_to_shortcut(&mut watcher));
 
         watcher.note(LEFT_ALT, false);
@@ -152,14 +150,10 @@ mod tests {
         let mut watcher = ComboWatcher::default();
         watcher.note(LEFT_ALT, true);
 
-        // Windows says nothing is held any more: the release went elsewhere.
         assert!(!watcher.press_belongs_to_shortcut(|_| Modifiers::empty()));
-
-        // And the watcher believes it from now on, without asking again.
         assert!(!belongs_to_shortcut(&mut watcher));
     }
 
-    /// Only the modifier that really went away is forgotten.
     #[test]
     fn a_modifier_that_is_still_held_survives_the_reconciliation() {
         let mut watcher = ComboWatcher::default();

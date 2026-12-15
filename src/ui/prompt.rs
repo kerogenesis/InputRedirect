@@ -242,7 +242,6 @@ mod tests {
         }
     }
 
-    /// What is left of the tick is passed on as it is.
     #[test]
     fn the_time_left_is_asked_for_in_milliseconds() {
         assert_eq!(remaining_timeout_ms(Duration::from_millis(0)), 0);

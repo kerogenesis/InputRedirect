@@ -1,5 +1,3 @@
-//! Installing and removing the driver package.
-
 mod store;
 
 use std::ffi::OsStr;

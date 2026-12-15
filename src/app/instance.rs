@@ -1,7 +1,5 @@
-//! One copy of the program at a time.
-//!
-//! Two copies would each create their own pair of virtual devices and each
-//! install their own hooks, and every key would then be swallowed twice.
+//! One copy of the program at a time: two copies would each install their own
+//! hooks, and every key would be swallowed twice.
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;

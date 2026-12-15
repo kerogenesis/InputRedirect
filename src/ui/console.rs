@@ -23,7 +23,6 @@ struct Original {
 
 static ORIGINAL: OnceLock<Original> = OnceLock::new();
 
-/// Prepares the console for drawing. Called once, at startup.
 pub fn claim_console() {
     let mut original = Original {
         code_page: UTF8,

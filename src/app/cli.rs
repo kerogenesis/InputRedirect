@@ -59,14 +59,6 @@ impl RedirectOptions {
     }
 }
 
-/// Reads what the arguments ask for, with the program name already removed.
-///
-/// An unrecognised argument is refused rather than ignored: a misspelt
-/// `--mouse` that quietly opened the menu instead would look like the flag
-/// does nothing. When more than one thing is asked for, the request that does
-/// the least damage if the rest were a mistake wins: `--help` only prints, so
-/// it comes first, and `--remove-driver` ends the program, so it comes before
-/// the redirects it would otherwise switch on only to tear straight down.
 pub fn parse<I>(arguments: I) -> Result<Request>
 where
     I: IntoIterator<Item = String>,
