@@ -9,7 +9,7 @@
 //! would refuse to start for good. The flag is therefore also cleared
 //! explicitly, the moment the driver answers again.
 
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
@@ -94,7 +94,7 @@ pub fn is_restart_pending() -> bool {
 
 /// Asks Windows to restart, giving the user a few seconds to read why.
 pub fn request_restart() -> bool {
-    Command::new(system32("shutdown.exe"))
+    let status = Command::new(system32("shutdown.exe"))
         .args([
             "/r",
             "/t",
@@ -102,6 +102,23 @@ pub fn request_restart() -> bool {
             "/c",
             "InputRedirect: finishing the driver removal",
         ])
-        .spawn()
-        .is_ok()
+        .status();
+    restart_accepted(status)
+}
+
+fn restart_accepted(status: std::io::Result<ExitStatus>) -> bool {
+    status.is_ok_and(|status| status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::ExitStatusExt;
+
+    #[test]
+    fn only_a_successful_shutdown_command_confirms_the_request() {
+        assert!(restart_accepted(Ok(ExitStatus::from_raw(0))));
+        assert!(!restart_accepted(Ok(ExitStatus::from_raw(1))));
+        assert!(!restart_accepted(Err(std::io::ErrorKind::NotFound.into())));
+    }
 }

@@ -40,9 +40,10 @@ const REMOVAL_NOTES: [&str; 8] = [
 
 const RESTART_TO_FINISH: &str = "Restart the computer to finish";
 const STILL_LOADED: &str = "Windows keeps the driver loaded in memory until the next start.";
+const RESTART_WARNING: &str = "Windows will force apps to close. Save your work first.";
 const RESTART_QUESTION: &str = "Restart the computer now?";
 const RESTART_ANSWERS: &str = "Y = yes, N = later";
-const RESTARTING: &str = "The computer restarts in a few seconds";
+const RESTARTING: &str = "Windows accepted the restart request";
 const CANCEL_RESTART: &str = "Cancel with:  shutdown /a";
 const RESTART_FAILED: &str = "The restart could not be started, please restart manually";
 const NO_RESTART: &str = "Without a restart the driver cannot be removed completely";
@@ -233,6 +234,7 @@ impl App {
     }
 
     fn offer_restart(&mut self) {
+        self.screen.print_status(Tone::Warning, RESTART_WARNING);
         self.screen.print_prompt(RESTART_QUESTION, RESTART_ANSWERS);
         let yes = ui::confirm();
         self.screen.print_blank();
