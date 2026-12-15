@@ -22,11 +22,17 @@ const EXIT_USAGE: u8 = 5;
 
 fn main() -> ExitCode {
     match App::new().run() {
-        Ok(Outcome::Finished) => ExitCode::SUCCESS,
-        // Both outcomes have already had their say on a screen of their own,
-        // and have already waited to be read.
-        Ok(Outcome::RestartRequired) => ExitCode::from(EXIT_RESTART_REQUIRED),
+        Ok(outcome) => exit_code(outcome),
         Err(error) => give_up(&error),
+    }
+}
+
+// The menu has already displayed these outcomes; don't report them twice.
+fn exit_code(outcome: Outcome) -> ExitCode {
+    match outcome {
+        Outcome::Finished => ExitCode::SUCCESS,
+        Outcome::Failed => ExitCode::from(EXIT_FAILED),
+        Outcome::RestartRequired => ExitCode::from(EXIT_RESTART_REQUIRED),
     }
 }
 
@@ -63,4 +69,16 @@ fn give_up(error: &Error) -> ExitCode {
     ui::wait_if_console_owned();
 
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reported_failure_is_distinct_from_cancellation_and_restart() {
+        assert_eq!(exit_code(Outcome::Failed), ExitCode::from(2));
+        assert_eq!(exit_code(Outcome::Finished), ExitCode::SUCCESS);
+        assert_eq!(exit_code(Outcome::RestartRequired), ExitCode::from(3));
+    }
 }

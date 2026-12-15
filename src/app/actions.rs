@@ -172,7 +172,7 @@ impl App {
                     self.screen.print_status(Tone::Failure, STILL_IN_USE);
                     self.screen.print_hint(START_AGAIN);
                     self.wait_for_close();
-                    return Some(Outcome::Finished);
+                    return Some(Outcome::Failed);
                 };
                 driver.remove()
             }
@@ -204,7 +204,7 @@ impl App {
         self.screen.print_blank();
         self.screen.print_status(Tone::Warning, SESSION_ENDS);
         self.wait_for_close();
-        Outcome::Finished
+        Outcome::Failed
     }
 
     fn finish_removal(&mut self) -> Outcome {
